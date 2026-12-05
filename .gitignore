@@ -1,0 +1,18 @@
+# Build / runtime artefacts
+out/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
+build/
+dist/
+
+# Virtual environments / IDE
+.venv/
+venv/
+.vscode/
+.idea/
+
+# Generated sample data (regenerate with `make data`); the small committed
+# sample under data/sample/ is kept.
+data/*.csv

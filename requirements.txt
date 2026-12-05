@@ -1,0 +1,8 @@
+# Exact pins, including transitive dependencies, for reproducible builds.
+numpy==2.4.4
+scipy==1.15.3
+pytest==8.3.4
+iniconfig==2.3.0
+packaging==26.0
+pluggy==1.6.0
+colorama==0.4.6; sys_platform == "win32"
