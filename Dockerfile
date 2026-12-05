@@ -1,8 +1,13 @@
-# Build and run end-to-end on sample data (generate -> tests -> price -> summary):
+# Build and run end-to-end on sample data (generate -> smoke tests -> price -> summary):
 #   docker build -t bondpricer . && docker run --rm bondpricer
 # Benchmarks (results written to ./out/benchmarks.json on the host):
 #   docker run --rm -v "$PWD/out:/app/out" bondpricer make bench
-FROM python:3.12.8-slim-bookworm
+#
+# Base image: exact Python patch release AND the multi-arch index digest, so the build cannot
+# drift if the tag is ever re-pushed. Debian bookworm (glibc 2.36) satisfies numpy 2.4.4's
+# manylinux_2_28 wheel. Every pin in requirements.txt has a cp312 manylinux x86_64 wheel or a
+# pure-Python wheel, and pip is told to refuse source builds (--only-binary=:all:).
+FROM python:3.12.8-slim-bookworm@sha256:2199a62885a12290dc9c5be3ca0681d367576ab7bf037da120e564723292a2f0
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -10,6 +15,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONPATH=/app/src \
     PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 \
     OPENBLAS_NUM_THREADS=1 \
     OMP_NUM_THREADS=1
 
@@ -21,7 +27,7 @@ WORKDIR /app
 
 # Dependencies first (exact pins, wheels only) so code edits do not invalidate this layer.
 COPY requirements.txt ./
-RUN pip install --only-binary=:all: -r requirements.txt
+RUN pip install --only-binary=:all: -r requirements.txt && pip check
 
 COPY pyproject.toml Makefile ./
 COPY src ./src
