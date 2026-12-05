@@ -116,7 +116,7 @@ def test_round_trip_invariant_random_bonds() -> None:
         methods.add(b.yield_method)
         assert abs(res.residual) <= max(1e-12, 16 * 2.220446049250313e-16 * target)
         assert res.ytm == pytest.approx(y, abs=1e-9)
-    assert methods == set(YieldMethod)
+    assert methods == {YieldMethod.STREET, YieldMethod.XIRR}   # SIMPLE (single flow): test_invariants, test_pricing
 
 
 def test_solver_is_deterministic() -> None:

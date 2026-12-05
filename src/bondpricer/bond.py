@@ -37,7 +37,8 @@ class FixedRateBond:
             first-period fraction.
         face_value: Notional of one bond, for reporting only (prices are per 100).
         redemption_pct: Principal repaid at maturity, as % of face (100 = par).
-        yield_method: STREET (default) or XIRR (SEBI corporate-bond convention).
+        yield_method: STREET (default), XIRR (SEBI corporate-bond convention) or SIMPLE
+            (RBI T-bill / money-market simple yield; single remaining cash flow only).
         business_day: Roll rule for payment dates. Accrual always uses unadjusted dates.
         end_of_month: If True and maturity is a month-end, all coupon dates are month-ends.
         settlement_days: Business days from trade date to settlement (default T+1).

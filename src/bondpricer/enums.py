@@ -166,20 +166,25 @@ class YieldMethod(str, Enum):
         with the bond's own day count (standard street convention; G-Sec default).
     XIRR: annual compounding on actual cash-flow dates with ACT/365 exponents
         (SEBI XIRR convention for Indian corporate bonds).
+    SIMPLE: money-market simple yield on actual days, ``P = A / (1 + y * d / 365)``, i.e.
+        ``y = (A - P) / P * 365 / d`` (RBI T-bill convention; also CPs/CDs). Defined only
+        for a single remaining cash flow ``A`` paid ``d`` days after settlement.
     """
 
     STREET = "STREET"
     XIRR = "XIRR"
+    SIMPLE = "SIMPLE"
 
     @classmethod
     def parse(cls, value: object) -> "YieldMethod":
-        """Parse ``"street"`` or ``"xirr"``."""
+        """Parse ``"street"``, ``"xirr"`` or ``"simple"`` (aliases: ``"money market"``, ``"t-bill"``)."""
         return _parse(cls, value, _YIELD_ALIASES)
 
 
 _YIELD_ALIASES: dict[str, YieldMethod] = {
     "STREET": YieldMethod.STREET, "STREETCONVENTION": YieldMethod.STREET,
     "XIRR": YieldMethod.XIRR, "SEBIXIRR": YieldMethod.XIRR,
+    "SIMPLE": YieldMethod.SIMPLE, "MONEYMARKET": YieldMethod.SIMPLE, "TBILL": YieldMethod.SIMPLE,
 }
 
 

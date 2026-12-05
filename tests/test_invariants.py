@@ -67,11 +67,29 @@ def random_bond(rng: np.random.Generator, i: int) -> FixedRateBond:
         business_day=_pick(rng, list(BusinessDayConvention)),
         end_of_month=eom,
         stub=_pick(rng, list(StubType)),
-        yield_method=_pick(rng, list(YieldMethod)),
+        yield_method=_pick(rng, [YieldMethod.STREET, YieldMethod.XIRR]),   # SIMPLE: see money_market
         settlement_days=int(rng.integers(0, 4)),
         ex_coupon_days=int(_pick(rng, [0, int(rng.integers(1, 16))])),
         redemption_pct=float(_pick(rng, [100.0, 100.0, 100.0, 102.0])),
         first_coupon_date=_first_coupon(rng, issue, mat, freq, eom),
+    )
+
+
+def money_market(rng: np.random.Generator, i: int) -> FixedRateBond:
+    """A single-cash-flow instrument on the SIMPLE (RBI T-bill) yield: 7-364 days, usually
+    zero coupon (T-bill / CP), sometimes coupon-bearing (a bond in its final period)."""
+    issue = date(1995, 1, 1) + timedelta(days=int(rng.integers(0, 365 * 30)))
+    return FixedRateBond(
+        bond_id=f"INV-MM-{i}",
+        issue_date=issue,
+        maturity_date=issue + timedelta(days=int(rng.integers(7, 365))),
+        coupon_rate=0.0 if rng.random() < 0.7 else float(rng.uniform(0.0, 0.20)),
+        frequency=Frequency.ANNUAL,
+        day_count=DayCount.ACT_365F,
+        business_day=_pick(rng, list(BusinessDayConvention)),
+        yield_method=YieldMethod.SIMPLE,
+        settlement_days=int(rng.integers(0, 4)),
+        redemption_pct=float(_pick(rng, [100.0, 100.0, 100.0, 102.0])),
     )
 
 
@@ -99,7 +117,7 @@ def generate(n: int, seed: int) -> list[tuple[FixedRateBond, date, float]]:
     out: list[tuple[FixedRateBond, date, float]] = []
     i = 0
     while len(out) < n:
-        bond = random_bond(rng, i)
+        bond = money_market(rng, i) if i % 10 == 9 else random_bond(rng, i)
         s = random_settlement(rng, bond)
         y = float(rng.uniform(YIELD_LO, YIELD_HI))
         i += 1
@@ -244,7 +262,7 @@ def test_bit_identical_reruns(cases: list[Case], risks: list[RiskMetrics]) -> No
 
 # --- 8. sum of discounted cash flows == dirty price ---------------------------------------------
 
-def _independent_flows(bond: FixedRateBond, s: date) -> tuple[list[float], list[float], int]:
+def _independent_flows(bond: FixedRateBond, s: date) -> tuple[list[float], list[float], float]:
     """Amounts, discount exponents and m rebuilt from ``bond.cashflows()`` and the conventions'
     definitions, without the pricing module (STREET exponents only for a regular current period)."""
     flows = bond.cashflows()
@@ -252,6 +270,9 @@ def _independent_flows(bond: FixedRateBond, s: date) -> tuple[list[float], list[
     ex = bond.ex_coupon_days > 0 and s > flows[i].accrual_end - timedelta(days=bond.ex_coupon_days)
     owed = [(k, (0.0 if (k == i and ex) else cf.coupon) + cf.principal, cf) for k, cf in enumerate(flows[i:], i)]
     owed = [(k, a, cf) for k, a, cf in owed if a > 0.0]
+    if bond.yield_method is YieldMethod.SIMPLE:                    # P = A / (1 + y d/365)
+        [(_, a, cf)] = owed
+        return [a], [1.0], 365 / (cf.pay_date - s).days
     if bond.yield_method is YieldMethod.XIRR:
         return [a for _, a, _ in owed], [(cf.pay_date - s).days / 365 for _, _, cf in owed], 1
     start, end = flows[i].accrual_start, flows[i].accrual_end

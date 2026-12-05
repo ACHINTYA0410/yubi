@@ -68,3 +68,9 @@ def test_market_and_holiday_files(tmp_path: Path) -> None:
     assert cal.is_holiday(date(2027, 1, 26))
     assert date(2080, 12, 25) in holiday_dates(2026)
     assert len(load_bonds(paths["bonds"])) == len(named_bonds()) + 5
+
+
+def test_tbills_use_rbi_simple_yield() -> None:
+    bills = [n.bond for n in named_bonds() if n.bond.bond_id.startswith("TB-")]
+    assert len(bills) == 3
+    assert all(b.yield_method is YieldMethod.SIMPLE and b.coupon_rate == 0.0 for b in bills)

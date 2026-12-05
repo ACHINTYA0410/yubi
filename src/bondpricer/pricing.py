@@ -40,8 +40,9 @@ class CashFlowProfile:
 
     Attributes:
         amounts: Cash amounts per 100 face (all > 0; zero flows are dropped).
-        times: Discount exponents ``t_j`` (periods for STREET, years for XIRR), all >= 0.
-        periods_per_year: Compounding frequency ``m`` (coupon frequency, or 1 for XIRR).
+        times: Discount exponents ``t_j`` (periods for STREET, years for XIRR, 1 for SIMPLE), all >= 0.
+        periods_per_year: Compounding frequency ``m`` (> 0): the coupon frequency for STREET,
+            1 for XIRR, and ``365 / days`` for SIMPLE (not an integer in general).
         accrued: Accrued interest per 100 face at settlement.
         settlement: Settlement date.
         ex_coupon: Whether the next coupon was excluded (ex-coupon settlement).
@@ -49,7 +50,7 @@ class CashFlowProfile:
 
     amounts: tuple[float, ...]
     times: tuple[float, ...]
-    periods_per_year: int
+    periods_per_year: float
     accrued: float
     settlement: date
     ex_coupon: bool
@@ -62,6 +63,9 @@ class CashFlowProfile:
             raise ValidationError("profile amounts must be finite and > 0")
         if any(not math.isfinite(t) or t < 0.0 for t in self.times):
             raise ValidationError("profile times must be finite and >= 0")
+        m = self.periods_per_year
+        if isinstance(m, bool) or not isinstance(m, (int, float)) or not (math.isfinite(m) and m > 0):
+            raise ValidationError(f"periods_per_year must be a finite number > 0, got {m!r}")
 
     @property
     def min_yield(self) -> float:
@@ -153,18 +157,38 @@ def profile_from_flows(
     price off a curve compute the flows once).
 
     Raises:
-        ValidationError: (XIRR) an included cash flow is paid before settlement.
+        ValidationError: (XIRR, SIMPLE) an included cash flow is paid before settlement;
+            (SIMPLE) more than one remaining cash flow, or payment on the settlement date.
     """
     settlement = state.settlement
     amounts = tuple(f.amount for f in flows)
+    m: float
     if bond.yield_method is YieldMethod.STREET:
         m = int(bond.frequency)
         w = _period_units_to_end(bond.day_count, schedule, state.period_index, settlement)
         times = tuple(w + f.offset for f in flows)
-    else:
+    elif bond.yield_method is YieldMethod.XIRR:
         m = 1
         check_paid_after(bond, flows, settlement)
         times = tuple((f.pay_date - settlement).days / XIRR_DAYS_PER_YEAR for f in flows)
+    else:
+        # SIMPLE (RBI T-bill / money-market): P = A / (1 + y d / 365), d = actual days from
+        # settlement to the business-day-adjusted payment date. That is the general form
+        # A (1 + y/m)^-t with t = 1 and m = 365 / d, so the solver, risk and batch engines apply
+        # unchanged (Macaulay duration = 1/m = d/365 years, as it should be).
+        # ASSUMPTION (flagged to the user): days run to the actual (adjusted) payment date and
+        # the year is 365 days, leap or not, as in the RBI formula.
+        check_paid_after(bond, flows, settlement)
+        if len(flows) != 1:
+            raise ValidationError(
+                f"bond {bond.bond_id!r}: SIMPLE (money-market) yield needs exactly one remaining cash "
+                f"flow at settlement {settlement}, got {len(flows)}; use STREET or XIRR"
+            )
+        days = (flows[0].pay_date - settlement).days
+        if days < 1:
+            raise ValidationError(f"bond {bond.bond_id!r}: SIMPLE yield needs the payment after settlement")
+        m = XIRR_DAYS_PER_YEAR / days
+        times = (1.0,)
     return CashFlowProfile(amounts, times, m, state.accrued, settlement, state.ex_coupon)
 
 

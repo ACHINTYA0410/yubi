@@ -31,7 +31,7 @@ def random_bonds(n: int, seed: int, *, ex_coupon: bool = False) -> list[FixedRat
             business_day=_pick(rng, list(BusinessDayConvention)),
             end_of_month=bool(rng.integers(0, 2)),
             stub=_pick(rng, list(StubType)),
-            yield_method=_pick(rng, list(YieldMethod)),
+            yield_method=_pick(rng, [YieldMethod.STREET, YieldMethod.XIRR]),  # SIMPLE: single-flow only
             ex_coupon_days=int(rng.integers(0, 16)) if ex_coupon else 0,
             redemption_pct=float(_pick(rng, [100.0, 100.0, 100.0, 101.5])),
         ))

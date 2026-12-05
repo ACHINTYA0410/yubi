@@ -47,7 +47,7 @@ CURVE_PAR = (0.0655, 0.0668, 0.0675, 0.0684, 0.0690, 0.0698, 0.0705, 0.0712, 0.0
 FIXED_HOLIDAYS = ((1, 26), (8, 15), (10, 2), (12, 25))
 
 S, A, Q, M = Frequency.SEMI_ANNUAL, Frequency.ANNUAL, Frequency.QUARTERLY, Frequency.MONTHLY
-STREET, XIRR = YieldMethod.STREET, YieldMethod.XIRR
+STREET, XIRR, SIMPLE = YieldMethod.STREET, YieldMethod.XIRR, YieldMethod.SIMPLE
 MF = BusinessDayConvention.MODIFIED_FOLLOWING
 
 
@@ -73,7 +73,7 @@ def _sdl(state: str, mat: date, cpn: float, years: int) -> Named:
 
 def _tbill(days: int, issue: date) -> Named:
     bond = FixedRateBond(f"TB-{days}D-{issue.isoformat()}", issue, issue + timedelta(days=days), 0.0, A,
-                         DayCount.ACT_365F, yield_method=XIRR)
+                         DayCount.ACT_365F, yield_method=SIMPLE)          # RBI T-bill simple yield
     return Named(bond, 0.0002, "none")
 
 

@@ -76,5 +76,7 @@ def test_other_enum_aliases() -> None:
     assert BusinessDayConvention.parse("modified following") is BusinessDayConvention.MODIFIED_FOLLOWING
     assert StubType.parse("long") is StubType.LONG_FRONT
     assert YieldMethod.parse("xirr") is YieldMethod.XIRR
+    for text in ("simple", "Money Market", "T-Bill", "tbill"):
+        assert YieldMethod.parse(text) is YieldMethod.SIMPLE
     with pytest.raises(ConventionError):
         YieldMethod.parse("bey")

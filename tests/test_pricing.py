@@ -195,3 +195,58 @@ def test_profile_from_flows_equals_build_profile() -> None:
         sched = bond.schedule()
         state, flows = remaining_flows(bond, sched, s)
         assert profile_from_flows(bond, sched, state, flows) == build_profile(bond, s)
+
+
+# --- SIMPLE (RBI T-bill / money-market) yield ---------------------------------------------------
+
+def _tbill(days: int, issue: date = date(2026, 9, 10), **kw: object) -> FixedRateBond:
+    from datetime import timedelta
+    return FixedRateBond(f"TB-{days}", issue, issue + timedelta(days=days), 0.0, Frequency.ANNUAL,
+                         DayCount.ACT_365F, yield_method=YieldMethod.SIMPLE, **kw)  # type: ignore[arg-type]
+
+
+def test_simple_yield_matches_rbi_formula() -> None:
+    """RBI: y = (100 - P) / P * 365 / d, with d = days from settlement to maturity."""
+    from bondpricer.risk import risk_from_profile
+    from bondpricer.solver import yield_from_price
+
+    bill = _tbill(182)                                    # matures Thu 11-Mar-2027
+    s = date(2026, 12, 7)
+    d = (bill.maturity_date - s).days
+    assert d == 94
+    for price in (98.25, 99.9, 100.0, 100.4):            # 100.4: a (rare) negative yield
+        y = yield_from_price(bill, s, price)
+        assert y == pytest.approx((100.0 - price) / price * 365.0 / d, rel=1e-13, abs=1e-15)
+        assert clean_price_from_yield(bill, s, y) == pytest.approx(price, abs=1e-12)
+    y = 0.0655
+    prof = build_profile(bill, s)
+    assert (prof.amounts, prof.times, prof.periods_per_year) == ((100.0,), (1.0,), 365.0 / d)
+    assert dirty_price(prof, y) == pytest.approx(100.0 / (1.0 + y * d / 365.0), rel=1e-15)
+    r = risk_from_profile(prof, y)                        # closed forms for one flow at d/365 years
+    t = d / 365.0
+    assert r.macaulay_duration == pytest.approx(t, rel=1e-15)
+    assert r.modified_duration == pytest.approx(t / (1.0 + y * t), rel=1e-14)
+    assert r.convexity == pytest.approx(2.0 * t * t / (1.0 + y * t) ** 2, rel=1e-14)
+    assert r.dv01 == pytest.approx(r.dirty_price * t / (1.0 + y * t) * 1e-4, rel=1e-14)
+
+
+def test_simple_yield_uses_adjusted_payment_date_and_coupon_bond_final_period() -> None:
+    # Maturity Sun 13-Dec-2026 pays Mon 14-Dec under FOLLOWING: 7 days from Mon 7-Dec, not 6.
+    bill = _tbill(94, issue=date(2026, 9, 10))
+    assert bill.maturity_date == date(2026, 12, 13)
+    assert build_profile(bill, date(2026, 12, 7)).periods_per_year == 365.0 / 7
+    # A coupon bond in its last period has one flow (coupon + principal): SIMPLE applies.
+    last = FixedRateBond("LAST", date(2016, 3, 1), date(2027, 3, 1), 0.08, Frequency.SEMI_ANNUAL,
+                         DayCount.THIRTY_360, yield_method=YieldMethod.SIMPLE)
+    prof = build_profile(last, date(2026, 12, 7))
+    assert prof.amounts == (104.0,) and prof.times == (1.0,)
+
+
+def test_simple_yield_rejects_multiple_flows_and_bad_profiles() -> None:
+    two_flows = FixedRateBond("TWO", date(2024, 3, 1), date(2027, 3, 1), 0.08, Frequency.SEMI_ANNUAL,
+                              DayCount.THIRTY_360, yield_method=YieldMethod.SIMPLE)
+    with pytest.raises(ValidationError, match="exactly one remaining cash flow.*got 2"):
+        build_profile(two_flows, date(2026, 6, 1))
+    for m in (0, -1.0, float("inf"), float("nan"), True, "2"):
+        with pytest.raises(ValidationError, match="periods_per_year"):
+            CashFlowProfile((100.0,), (1.0,), m, 0.0, date(2026, 1, 1), False)  # type: ignore[arg-type]
