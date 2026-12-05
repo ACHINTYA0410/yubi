@@ -1,0 +1,64 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  docker-end-to-end:
+    # The submission's one-command contract: a cold `docker build` + `docker run` (which runs
+    # `make run`: generate data -> smoke tests -> price -> summary) must finish in < 180 s.
+    name: docker build + docker run (budget 180 s)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: docker build + docker run, timed together
+        shell: bash
+        run: |
+          set -euo pipefail
+          budget=180
+          start=$(date +%s)
+          # --pull --no-cache: measure a cold build, never a warm layer cache.
+          docker build --pull --no-cache -t bondpricer .
+          built=$(date +%s)
+          docker run --rm bondpricer
+          end=$(date +%s)
+          build_s=$((built - start)); run_s=$((end - built)); total=$((end - start))
+          echo "docker build ${build_s}s + docker run ${run_s}s = ${total}s (budget ${budget}s)"
+          {
+            echo "### Docker end-to-end"
+            echo "| step | seconds |"
+            echo "|---|---|"
+            echo "| docker build (cold) | ${build_s} |"
+            echo "| docker run (make run) | ${run_s} |"
+            echo "| **total** | **${total}** (budget ${budget}) |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$total" -gt "$budget" ]; then
+            echo "::error::docker build + docker run took ${total}s, over the ${budget}s budget"
+            exit 1
+          fi
+
+  test:
+    name: make test (ubuntu-latest, Python 3.12.8)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12.8"
+
+      - name: Install pinned dependencies (wheels only)
+        run: |
+          python -m pip install --only-binary=:all: -r requirements.txt
+          python -m pip check
+
+      - name: Full test suite
+        run: make test
