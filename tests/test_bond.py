@@ -8,7 +8,7 @@ import pytest
 
 from bondpricer.bond import FixedRateBond
 from bondpricer.calendar import HolidayCalendar
-from bondpricer.cashflows import build_cashflows
+from bondpricer.cashflows import build_cashflows, period_flows
 from bondpricer.enums import BusinessDayConvention, DayCount, Frequency, StubType, YieldMethod
 from bondpricer.errors import ScheduleError, ValidationError
 from factories import random_bonds
@@ -175,3 +175,17 @@ def test_schedule_is_memoised_and_keyed_on_date_terms_and_calendar() -> None:
     hol = HolidayCalendar.from_dates([bond.maturity_date])
     assert bond.schedule(hol) is not bond.schedule()
     assert bond.schedule(hol) == bond.schedule(hol)
+
+
+def test_period_flows_match_build_cashflows() -> None:
+    """``period_flows`` (the unvalidated hot path used by pricing) yields exactly the numbers in
+    the validated ``CashFlow`` objects, for every convention."""
+    for bond in random_bonds(300, seed=808):
+        sched = bond.schedule()
+        for start in {0, sched.n_periods // 2, sched.n_periods - 1}:
+            fast = list(period_flows(bond, sched, start))
+            full = build_cashflows(bond, sched, start)
+            assert fast == [(c.accrual_start, c.accrual_end, c.pay_date, c.accrual_fraction, c.coupon, c.principal)
+                            for c in full]
+    with pytest.raises(ValidationError, match="start"):
+        list(period_flows(bond, sched, start=-1))

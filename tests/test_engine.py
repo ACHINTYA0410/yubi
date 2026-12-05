@@ -10,6 +10,7 @@ from bondpricer.csvio import BondRow, parse_bonds
 from bondpricer.curve import ZeroCurve
 from bondpricer.curve_pricing import price_from_curve, z_spread
 from bondpricer.engine import RESULT_COLUMNS, price_portfolio, summarise
+from bondpricer.errors import ValidationError
 from bondpricer.pricing import clean_price_from_yield
 from bondpricer.risk import risk_metrics
 from bondpricer.solver import yield_from_price
@@ -91,3 +92,69 @@ def test_cells_order_and_determinism() -> None:
 def test_empty_portfolio() -> None:
     assert price_portfolio([], CURVE) == []
     assert summarise([]) == {"bonds": 0, "priced": 0, "errors": 0}
+
+
+# --- batch engine vs scalar reference engine ------------------------------------------------
+
+ADVERSARIAL = (
+    "BADCPN,2023-08-14,2033-08-14,7.18,2,30/360,STREET,0,101.25,",       # parse error
+    "NEG,2023-08-14,2033-08-14,0.0718,2,30/360,STREET,0,-150,",          # dirty <= 0: no yield
+    "UNSOLV,2023-08-14,2033-08-14,0.0718,2,30/360,STREET,0,1e300,",      # above every price
+    "OVF,2023-08-14,2073-08-14,0.07,2,30/360,STREET,0,,-1.99999999",     # risk overflows
+    "HUGE,2023-08-14,2073-08-14,0.07,2,30/360,STREET,0,,1e300",          # risk not representable
+    "NEARM,2023-08-14,2033-08-14,0.07,2,30/360,STREET,0,,-1.99995",      # y - 1bp <= -m
+    "ZFAIL,2023-08-14,2033-08-14,0.0718,2,30/360,STREET,0,,400",         # priced; Z-spread > 1000%
+    "ZFAIL2,2024-01-15,2029-01-15,0.0777,1,ACT/365,XIRR,15,,5000",
+)
+
+
+@pytest.fixture(scope="module")
+def sample_book(tmp_path_factory: pytest.TempPathFactory) -> tuple[list[BondRow], ZeroCurve, HolidayCalendar]:
+    from bondpricer.csvio import load_bonds, load_holidays
+    from bondpricer.curve import build_curve
+    from bondpricer.marketdata import load_snapshot
+    from bondpricer.sampledata import generate
+
+    d = tmp_path_factory.mktemp("engine_parity")
+    paths = generate(d, seed=4242, n_random=600)
+    rows = [*load_bonds(paths["bonds"]), *_rows(*ADVERSARIAL)]
+    return rows, build_curve(load_snapshot(paths["market"])), load_holidays(paths["holidays"])
+
+
+def test_batch_engine_matches_scalar_engine(sample_book: tuple) -> None:
+    """The default (batch) path must reproduce the scalar reference: identical text cells
+    (ids, dates, quote sources, every error message) and every number within 1e-10."""
+    rows, curve, cal = sample_book
+    batch = price_portfolio(rows, curve, cal)                      # default engine
+    scalar = price_portfolio(rows, curve, cal, engine="scalar")
+    assert len(batch) == len(scalar) == len(rows)
+    worst = 0.0
+    for b, s in zip(batch, scalar):
+        for col, x, y in zip(RESULT_COLUMNS, b.cells(), s.cells()):
+            if isinstance(y, float):
+                assert isinstance(x, float) and math.isfinite(x), (b.bond_id, col, x)
+                assert abs(x - y) <= 1e-10, (b.bond_id, col, x, y)
+                worst = max(worst, abs(x - y))
+            else:
+                assert x == y, (b.bond_id, col, x, y)
+    assert worst < 1e-11                                           # typical gap is ~1e-13
+    by_id = {r.bond_id: r for r in batch}
+    assert sum(r.error is None for r in batch) == len(rows) - len(ADVERSARIAL)
+    for bad in ("BADCPN", "NEG", "UNSOLV", "OVF", "HUGE", "NEARM"):
+        assert by_id[bad].ytm is None and by_id[bad].error
+    for z in ("ZFAIL", "ZFAIL2"):                                   # priced, only the spread failed
+        assert by_id[z].dv01 is not None and by_id[z].z_spread is None
+        assert by_id[z].error.startswith("z_spread: no Z-spread solution")
+
+
+def test_batch_engine_is_deterministic_and_order_independent(sample_book: tuple) -> None:
+    rows, curve, cal = sample_book
+    base = [r.cells() for r in price_portfolio(rows, curve, cal)]
+    assert [r.cells() for r in price_portfolio(rows, curve, cal)] == base
+    rev = [r.cells() for r in price_portfolio(rows[::-1], curve, cal)]
+    assert rev[::-1] == base                      # a bond's numbers never depend on its neighbours
+
+
+def test_unknown_engine_rejected() -> None:
+    with pytest.raises(ValidationError, match="engine must be one of"):
+        price_portfolio([], CURVE, engine="gpu")

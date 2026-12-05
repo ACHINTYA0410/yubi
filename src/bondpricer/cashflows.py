@@ -9,6 +9,7 @@ with the actual number of days in the period, matching interest-on-actual-days p
 from __future__ import annotations
 
 import math
+from collections.abc import Iterator
 from datetime import date
 from typing import TYPE_CHECKING
 
@@ -46,6 +47,39 @@ def period_fraction(day_count: DayCount, schedule: Schedule, i: int, start: date
     return math.fsum(parts)
 
 
+def _check_inputs(bond: FixedRateBond, schedule: Schedule, start: int) -> None:
+    require_int_in_range(start, "start", 0, schedule.n_periods - 1)
+    if schedule.issue_date != bond.issue_date or schedule.maturity_date != bond.maturity_date:
+        raise ValidationError(
+            f"bond {bond.bond_id!r}: schedule {schedule.issue_date}..{schedule.maturity_date} does "
+            f"not match term sheet {bond.issue_date}..{bond.maturity_date}"
+        )
+
+
+def period_flows(
+    bond: FixedRateBond, schedule: Schedule, start: int = 0
+) -> Iterator[tuple[date, date, date, float, float, float]]:
+    """Yield ``(accrual_start, accrual_end, pay_date, accrual_fraction, coupon, principal)`` per
+    period from ``start`` on: the same numbers as ``build_cashflows`` without building and
+    re-validating a ``CashFlow`` object per period (the hot loop of a portfolio run; every
+    value here is derived from an already-validated bond and schedule).
+
+    Raises:
+        ValidationError: as ``build_cashflows``.
+    """
+    _check_inputs(bond, schedule, start)
+    coupon_per_year = 100.0 * bond.coupon_rate
+    dates, pays, last = schedule.accrual_dates, schedule.payment_dates, schedule.n_periods - 1
+    simple = None if bond.day_count is DayCount.ACT_ACT_ICMA else bond.day_count
+    for i in range(start, schedule.n_periods):
+        a_start, end = dates[i], dates[i + 1]
+        if simple is not None:
+            frac = year_fraction(simple, a_start, end)
+        else:
+            frac = period_fraction(bond.day_count, schedule, i, a_start, end)
+        yield a_start, end, pays[i], frac, coupon_per_year * frac, (bond.redemption_pct if i == last else 0.0)
+
+
 def build_cashflows(bond: FixedRateBond, schedule: Schedule, start: int = 0) -> list[CashFlow]:
     """Return one CashFlow per coupon period from period ``start`` on; the last also carries
     the redemption amount. ``start`` lets pricing skip periods already paid before settlement.
@@ -54,26 +88,7 @@ def build_cashflows(bond: FixedRateBond, schedule: Schedule, start: int = 0) -> 
         ValidationError: if ``schedule`` does not span the bond's issue..maturity, or ``start``
             is not a period index.
     """
-    require_int_in_range(start, "start", 0, schedule.n_periods - 1)
-    if schedule.issue_date != bond.issue_date or schedule.maturity_date != bond.maturity_date:
-        raise ValidationError(
-            f"bond {bond.bond_id!r}: schedule {schedule.issue_date}..{schedule.maturity_date} does "
-            f"not match term sheet {bond.issue_date}..{bond.maturity_date}"
-        )
-    coupon_per_year = 100.0 * bond.coupon_rate
-    last = schedule.n_periods - 1
-    flows: list[CashFlow] = []
-    for i in range(start, schedule.n_periods):
-        a_start, end = schedule.period(i)
-        frac = period_fraction(bond.day_count, schedule, i, a_start, end)
-        flows.append(
-            CashFlow(
-                accrual_start=a_start,
-                accrual_end=end,
-                pay_date=schedule.payment_dates[i],
-                accrual_fraction=frac,
-                coupon=coupon_per_year * frac,
-                principal=bond.redemption_pct if i == last else 0.0,
-            )
-        )
-    return flows
+    return [
+        CashFlow(accrual_start=a, accrual_end=e, pay_date=pay, accrual_fraction=frac, coupon=cpn, principal=prn)
+        for a, e, pay, frac, cpn, prn in period_flows(bond, schedule, start)
+    ]

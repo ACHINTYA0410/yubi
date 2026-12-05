@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from bondpricer.batch_pack import MIN_WIDTH, BatchBook, bucket_width
+from bondpricer.batch_pack import MIN_WIDTH, BatchBook, bucket_width, pack_blocks
 from bondpricer.errors import ValidationError
 from bondpricer.pricing import build_profile
 from factories import random_cases
@@ -97,3 +97,21 @@ def test_empty_book() -> None:
     assert len(book) == 0
     assert book.blocks == ()
     assert book.padded_slots == 0
+
+
+def test_pack_blocks_generic_layout_and_errors() -> None:
+    blocks = pack_blocks([(1.0, 2.0, 3.0), (5.0,)], [(0.5, 1.0, 1.5), (2.0,)], [2, 1], [0.1, 0.2])
+    assert len(blocks) == 1 and blocks[0].width == MIN_WIDTH
+    b = blocks[0]
+    assert b.amounts[0, :3].tolist() == [1.0, 2.0, 3.0] and b.amounts[1, 0] == 5.0
+    assert b.times[1, 0] == 2.0 and not b.amounts[1, 1:].any() and not b.times[1, 1:].any()
+    assert b.periods_per_year.tolist() == [2.0, 1.0] and b.accrued.tolist() == [0.1, 0.2]
+    with pytest.raises(ValidationError, match="one entry per bond"):
+        pack_blocks([(1.0,)], [(1.0,)], [1, 2], [0.0])
+    with pytest.raises(ValidationError, match="row 0: 2 amounts but 1 times"):
+        pack_blocks([(1.0, 2.0)], [(1.0,)], [1], [0.0])
+    with pytest.raises(ValidationError, match="n_flows"):
+        pack_blocks([()], [()], [1], [0.0])
+    with pytest.raises(ValidationError, match="chunk_elems"):
+        pack_blocks([], [], [], [], chunk_elems=0)
+    assert pack_blocks([], [], [], []) == ()

@@ -45,6 +45,12 @@ Determinism
 
 Errors: invalid inputs raise ``ValidationError`` naming the bond and row; an unsolvable yield
 raises ``ConvergenceError`` from the scalar fallback. Nothing is returned as NaN.
+
+Portfolio runs use the row-isolating variants ``solve_yields_rows`` and ``risk_rows``: each
+returns one entry per row, either the result or the exception the SCALAR engine raises for that
+row. Only rows the vectorised kernel cannot finish are recomputed by the scalar engine, so one
+bad bond costs one scalar call instead of aborting (or de-vectorising) the whole batch, and
+error messages are exactly the scalar engine's.
 """
 
 from collections.abc import Callable
@@ -55,7 +61,7 @@ from numpy.typing import ArrayLike
 
 from bondpricer.batch_pack import BatchBook, PackedBlock
 from bondpricer.errors import BondPricerError, ValidationError
-from bondpricer.risk import ONE_BP, RiskMetrics
+from bondpricer.risk import ONE_BP, RiskMetrics, risk_from_profile
 from bondpricer.solver import DEFAULT_MAX_NEWTON_ITER, DEFAULT_PRICE_TOL, MAX_YIELD, solve_yield
 from bondpricer.validation import require_finite, require_int_in_range
 
@@ -195,34 +201,98 @@ def dirty_prices(book: BatchBook, ytms: ArrayLike) -> np.ndarray:
     return _scatter(book, kernel, 1)[0]
 
 
+def _risk_block(block: PackedBlock, yb: np.ndarray) -> tuple[tuple[np.ndarray, ...], np.ndarray]:
+    """Risk columns (``RiskMetrics`` order after ``ytm``) for one block, plus a per-row mask of
+    rows whose every intermediate and output is a finite float with P > 0 (the same condition
+    under which the scalar ``risk_from_profile`` succeeds). Rows outside the domain are evaluated
+    at a dummy yield and flagged bad, so the kernel itself never raises."""
+    m = block.periods_per_year
+    a, t = block.amounts, block.times
+    valid = np.isfinite(yb) & (yb - ONE_BP > -m)
+    ys = np.where(valid, yb, 0.0)
+    with np.errstate(over="ignore", invalid="ignore", divide="ignore", under="ignore"):
+        p, s1, s2 = _moments(a, t, _log_growth(block, ys))
+        p_dn = _price(a, t, _log_growth(block, ys - ONE_BP))
+        p_up = _price(a, t, _log_growth(block, ys + ONE_BP))
+        growth = 1.0 + ys / m
+        convexity_den = (m * growth) ** 2 * p
+        dp_dy = -s1 / (m * growth)
+        modified = -dp_dy / p
+        cols = (p, p - block.accrued, block.accrued, s1 / (m * p), modified, s2 / convexity_den,
+                -dp_dy * ONE_BP, (p_dn - p_up) / 2.0, -modified * ys)
+    good = valid & (p > 0.0)
+    for v in (s2, p_dn, p_up, convexity_den, *cols):
+        good &= np.isfinite(v)
+    return cols, good
+
+
 def risk_batch(book: BatchBook, ytms: ArrayLike) -> BatchRisk:
     """Price, accrued, durations, convexity, DV01 (analytic and central-difference), elasticity.
 
     Same definitions as ``risk.risk_from_profile`` (see that module for units and meaning).
 
     Raises:
-        ValidationError: non-finite yields, or ``y - 1bp <= -m`` on any row.
+        ValidationError: non-finite yields, ``y - 1bp <= -m`` on any row, or a row whose price or
+            risk measures are not representable as floats.
     """
     y = _row_vector(ytms, book, "ytm")
     _check_yield_domain(book, y, ONE_BP, " + 1bp (finite-difference DV01 bumps down 1bp)")
 
     def kernel(block: PackedBlock) -> tuple[np.ndarray, ...]:
-        yb, m = y[block.rows], block.periods_per_year
-        a, t = block.amounts, block.times
-        with np.errstate(over="ignore", invalid="ignore"):
-            p, s1, s2 = _moments(a, t, _log_growth(block, yb))
-            p_dn = _price(a, t, _log_growth(block, yb - ONE_BP))
-            p_up = _price(a, t, _log_growth(block, yb + ONE_BP))
-        for name, v in (("dirty price", p), ("price moments", s2), ("bumped price", p_dn)):
-            _require_finite_rows(book, block, v, name)
-        growth = 1.0 + yb / m
-        dp_dy = -s1 / (m * growth)
-        modified = -dp_dy / p
-        return (p, p - block.accrued, block.accrued, s1 / (m * p), modified,
-                s2 / ((m * growth) ** 2 * p), -dp_dy * ONE_BP, (p_dn - p_up) / 2.0, -modified * yb)
+        cols, good = _risk_block(block, y[block.rows])
+        bad = np.flatnonzero(~good)
+        if bad.size:
+            row = int(block.rows[bad[0]])
+            raise ValidationError(f"{book.label(row)}: price or risk overflowed; ytm is too close to -m "
+                                  f"or too large ({float(y[row])!r})")
+        return cols
 
     cols = _scatter(book, kernel, 9)
     return BatchRisk(y.copy(), *cols)
+
+
+def _row_values(values: ArrayLike, book: BatchBook, name: str) -> np.ndarray:
+    """(N,) float64 view of per-row inputs WITHOUT the finiteness check (bad rows are isolated)."""
+    try:
+        arr = np.asarray(values, dtype=np.float64)
+    except (TypeError, ValueError) as exc:
+        raise ValidationError(f"{name} must be numeric: {exc}") from exc
+    if arr.shape != (len(book),):
+        raise ValidationError(f"{name} must have shape ({len(book)},), got {arr.shape}")
+    return arr
+
+
+def risk_rows(book: BatchBook, ytms: ArrayLike) -> list[RiskMetrics | BondPricerError]:
+    """Row-isolating ``risk_batch`` for portfolio runs.
+
+    Entry ``i`` is row ``i``'s ``RiskMetrics`` or, for a row the vectorised kernel cannot
+    represent (non-finite yield, ``y - 1bp <= -m``, overflow/underflow), whatever the scalar
+    ``risk_from_profile`` returns or raises for it (its exception object, unprefixed).
+
+    Raises:
+        ValidationError: only if ``ytms`` is not numeric or not shape (N,).
+    """
+    y = _row_values(ytms, book, "ytm")
+    n = len(book)
+    cols = [np.empty(n, dtype=np.float64) for _ in range(9)]
+    good = np.zeros(n, dtype=bool)
+    for block in book.blocks:
+        block_cols, block_good = _risk_block(block, y[block.rows])
+        for dst, src in zip(cols, block_cols):
+            dst[block.rows] = src
+        good[block.rows] = block_good
+    y_list, good_list = y.tolist(), good.tolist()
+    rows = list(zip(*(c.tolist() for c in cols))) if n else []
+    out: list[RiskMetrics | BondPricerError] = []
+    for i in range(n):
+        if good_list[i]:
+            out.append(RiskMetrics(y_list[i], *rows[i]))
+            continue
+        try:
+            out.append(risk_from_profile(book.profiles[i], y_list[i]))
+        except BondPricerError as exc:
+            out.append(exc)
+    return out
 
 
 # --- yield solver ----------------------------------------------------------------------------
@@ -308,6 +378,28 @@ def _newton_block(
     return y, iters, fallback
 
 
+def _check_solver_args(tol: float, max_newton_iter: int) -> float:
+    tol = require_finite(tol, "tol")
+    if tol <= 0.0:
+        raise ValidationError(f"tol must be > 0, got {tol!r}")
+    require_int_in_range(max_newton_iter, "max_newton_iter", 0, 10_000)
+    return tol
+
+
+def _newton_all(
+    book: BatchBook, target: np.ndarray, tol: float, max_newton_iter: int
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Vectorised Newton over every block: ``(ytm, iterations, needs_scalar)`` per row.
+    ``target`` must be finite and > 0 on every row."""
+    tol_eff = np.maximum(tol, 16.0 * _EPS * target)
+    n = len(book)
+    ytm, iters, fallback = np.empty(n), np.zeros(n, dtype=np.int64), np.zeros(n, dtype=bool)
+    for block in book.blocks:
+        rows = block.rows
+        ytm[rows], iters[rows], fallback[rows] = _newton_block(block, target[rows], tol_eff[rows], max_newton_iter)
+    return ytm, iters, fallback
+
+
 def solve_yields(
     book: BatchBook,
     target_dirty: ArrayLike,
@@ -331,17 +423,8 @@ def solve_yields(
             f"{book.label(int(nonpos[0]))}: dirty price must be > 0 to have a yield, got "
             f"{float(target[nonpos[0]])!r} (clean price + accrued; accrued is negative ex-coupon)"
         )
-    tol = require_finite(tol, "tol")
-    if tol <= 0.0:
-        raise ValidationError(f"tol must be > 0, got {tol!r}")
-    require_int_in_range(max_newton_iter, "max_newton_iter", 0, 10_000)
-    tol_eff = np.maximum(tol, 16.0 * _EPS * target)
-
-    n = len(book)
-    ytm, iters, fallback = np.empty(n), np.zeros(n, dtype=np.int64), np.zeros(n, dtype=bool)
-    for block in book.blocks:
-        rows = block.rows
-        ytm[rows], iters[rows], fallback[rows] = _newton_block(block, target[rows], tol_eff[rows], max_newton_iter)
+    tol = _check_solver_args(tol, max_newton_iter)
+    ytm, iters, fallback = _newton_all(book, target, tol, max_newton_iter)
     for row in np.flatnonzero(fallback).tolist():
         try:
             res = solve_yield(book.profiles[row], float(target[row]), tol=tol, max_newton_iter=max_newton_iter)
@@ -350,6 +433,37 @@ def solve_yields(
         ytm[row] = res.ytm
         iters[row] += res.iterations
     return BatchSolve(ytm, iters, fallback)
+
+
+def solve_yields_rows(
+    book: BatchBook,
+    target_dirty: ArrayLike,
+    *,
+    tol: float = DEFAULT_PRICE_TOL,
+    max_newton_iter: int = DEFAULT_MAX_NEWTON_ITER,
+) -> list[float | BondPricerError]:
+    """Row-isolating ``solve_yields`` for portfolio runs.
+
+    Entry ``i`` is row ``i``'s yield, or the exception the scalar ``solve_yield`` raises for it
+    (unprefixed). Rows with a non-finite or non-positive target, and rows vectorised Newton
+    cannot finish, go to the scalar solver; every other row is solved in the batch.
+
+    Raises:
+        ValidationError: only for a malformed ``target_dirty`` array or bad ``tol``/``max_newton_iter``.
+    """
+    target = _row_values(target_dirty, book, "target dirty price")
+    tol = _check_solver_args(tol, max_newton_iter)
+    valid = np.isfinite(target) & (target > 0.0)
+    ytm, _, fallback = _newton_all(book, np.where(valid, target, 1.0), tol, max_newton_iter)
+    fallback |= ~valid
+    out: list[float | BondPricerError] = ytm.tolist()
+    for row in np.flatnonzero(fallback).tolist():
+        try:
+            out[row] = solve_yield(book.profiles[row], float(target[row]), tol=tol,
+                                   max_newton_iter=max_newton_iter).ytm
+        except BondPricerError as exc:
+            out[row] = exc
+    return out
 
 
 def yields_from_clean(

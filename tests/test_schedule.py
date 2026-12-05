@@ -12,7 +12,7 @@ from bondpricer.dates import is_end_of_month
 from bondpricer.enums import BusinessDayConvention as BDC
 from bondpricer.enums import DayCount, Frequency, StubType
 from bondpricer.errors import ScheduleError, ValidationError
-from bondpricer.schedule import Schedule, generate_schedule
+from bondpricer.schedule import Schedule, generate_schedule, grid_date, grid_dates
 from factories import random_bonds
 
 SA, Q, A, M = Frequency.SEMI_ANNUAL, Frequency.QUARTERLY, Frequency.ANNUAL, Frequency.MONTHLY
@@ -305,3 +305,23 @@ def test_schedule_is_deterministic() -> None:
     for b in RANDOM_BONDS[:200]:
         assert b.schedule() == b.schedule()
         assert b.cashflows() == b.cashflows()
+
+
+def test_grid_dates_generator_equals_grid_date() -> None:
+    """The fast generator used by schedule generation must give exactly ``grid_date``'s dates,
+    including day-of-month clamping and the end-of-month roll (which needs a month-end maturity)."""
+    maturities = [date(2034, 3, 31), date(2030, 2, 28), date(2032, 2, 29), date(2029, 8, 30),
+                  date(2031, 1, 31), date(2027, 6, 15), date(2040, 11, 30)]
+    for mat in maturities:
+        for freq in (Frequency.MONTHLY, Frequency.QUARTERLY, Frequency.SEMI_ANNUAL, Frequency.ANNUAL):
+            for eom in (True, False):
+                gen = grid_dates(mat, freq, eom)
+                for k in range(130):
+                    assert next(gen) == grid_date(mat, freq, k, eom and is_end_of_month(mat)), (mat, freq, eom, k)
+
+
+def test_grid_dates_stops_with_validation_error_before_year_one() -> None:
+    gen = grid_dates(date(1, 12, 31), Frequency.SEMI_ANNUAL, True)
+    assert [next(gen), next(gen)] == [date(1, 12, 31), date(1, 6, 30)]
+    with pytest.raises(ValidationError, match="outside the supported date range"):
+        next(gen)

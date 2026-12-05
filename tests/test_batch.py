@@ -6,7 +6,15 @@ from datetime import date
 import numpy as np
 import pytest
 
-from bondpricer.batch import BatchRisk, dirty_prices, risk_batch, solve_yields, yields_from_clean
+from bondpricer.batch import (
+    BatchRisk,
+    dirty_prices,
+    risk_batch,
+    risk_rows,
+    solve_yields,
+    solve_yields_rows,
+    yields_from_clean,
+)
 from bondpricer.batch_pack import BatchBook
 from bondpricer.bond import FixedRateBond
 from bondpricer.enums import DayCount, Frequency
@@ -220,3 +228,70 @@ def test_unsolvable_row_raises_with_bond_label() -> None:
     book = _small_book()
     with pytest.raises(ConvergenceError, match=r"bond 'Z' \(row 1\): no yield solution"):
         solve_yields(book, [100.0, 1e-300, 100.0])
+
+
+# --- row-isolating variants used by the portfolio engine --------------------------------------
+
+def test_solve_yields_rows_matches_solve_yields_bit_for_bit(universe: Universe, scalar_risk: list[RiskMetrics]) -> None:
+    targets = np.array([r.dirty_price for r in scalar_risk])
+    rows = solve_yields_rows(universe.book, targets)
+    assert all(isinstance(y, float) for y in rows)
+    assert np.array_equal(np.array(rows), solve_yields(universe.book, targets).ytm)
+
+
+def test_risk_rows_matches_risk_batch_bit_for_bit(universe: Universe) -> None:
+    rows = risk_rows(universe.book, universe.ytms)
+    ref = risk_batch(universe.book, universe.ytms)
+    assert all(isinstance(r, RiskMetrics) for r in rows)
+    for f in fields(RiskMetrics):
+        assert np.array_equal(np.array([getattr(r, f.name) for r in rows]), getattr(ref, f.name)), f.name
+
+
+def _scalar_outcome(fn, *args):
+    try:
+        return fn(*args)
+    except (ValidationError, ConvergenceError) as exc:
+        return exc
+
+
+def test_solve_yields_rows_isolates_bad_rows() -> None:
+    """Bad rows come back as the scalar solver's own exception; good rows are unaffected."""
+    book = _small_book()
+    good = [risk_from_profile(p, 0.07).dirty_price for p in book.profiles]
+    targets = [good[0], -5.0, float("nan")]
+    out = solve_yields_rows(book, targets)
+    assert out[0] == solve_yields(BatchBook.from_profiles(book.profiles[:1]), good[:1]).ytm[0]
+    for row in (1, 2):
+        ref = _scalar_outcome(solve_yield, book.profiles[row], targets[row])
+        assert isinstance(out[row], ValidationError) and str(out[row]) == str(ref)
+    out = solve_yields_rows(book, [good[0], 1e300, good[2]])           # unsolvable middle row
+    assert isinstance(out[1], ConvergenceError) and "above every attainable price" in str(out[1])
+    assert out[0] == pytest.approx(0.07, abs=1e-12) and out[2] == pytest.approx(0.07, abs=1e-12)
+
+
+def test_risk_rows_isolates_bad_rows() -> None:
+    long = FixedRateBond("L", date(2023, 8, 14), date(2073, 8, 14), 0.07, Frequency.SEMI_ANNUAL,
+                         DayCount.THIRTY_360)
+    prof = build_profile(long, date(2024, 5, 3))
+    book = BatchBook.from_profiles([prof] * 6)
+    ytms = [0.07, -1.99999999, 1e300, -2.0 + 0.5e-4, float("inf"), -1.99839063416329]
+    out = risk_rows(book, ytms)
+    assert out[0] == risk_batch(BatchBook.from_profiles([prof]), [0.07]).row(0)
+    for row in range(1, 6):
+        ref = _scalar_outcome(risk_from_profile, prof, ytms[row])
+        assert isinstance(out[row], ValidationError), row
+        assert str(out[row]) == str(ref)
+
+
+def test_row_variants_reject_malformed_arrays() -> None:
+    book = _small_book()
+    with pytest.raises(ValidationError, match=r"shape \(3,\)"):
+        risk_rows(book, [0.07, 0.07])
+    with pytest.raises(ValidationError, match=r"shape \(3,\)"):
+        solve_yields_rows(book, 100.0)                                 # no scalar broadcast here
+    with pytest.raises(ValidationError, match="numeric"):
+        risk_rows(book, ["a", "b", "c"])
+    with pytest.raises(ValidationError, match="tol"):
+        solve_yields_rows(book, [100.0] * 3, tol=0.0)
+    assert risk_rows(BatchBook.from_profiles([]), []) == []
+    assert solve_yields_rows(BatchBook.from_profiles([]), []) == []

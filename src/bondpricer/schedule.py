@@ -15,6 +15,8 @@ ASSUMPTIONS (flagged to the user):
     same convention is applied to the maturity payment.
 """
 
+from calendar import monthrange
+from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import date
 
@@ -28,6 +30,28 @@ from bondpricer.validation import require_date, require_enum
 def grid_date(maturity: date, frequency: Frequency, k: int, eom: bool) -> date:
     """Return the k-th regular coupon date counting backward from ``maturity`` (k=0 is maturity)."""
     return add_months(maturity, -k * frequency.months, eom=eom)
+
+
+def grid_dates(maturity: date, frequency: Frequency, eom: bool) -> Iterator[date]:
+    """Yield ``grid_date(maturity, frequency, k, eom)`` for k = 0, 1, 2, ... (identical dates).
+
+    Schedule generation walks hundreds of grid dates per bond; this does the same month
+    arithmetic as ``add_months`` without re-validating the (already validated) inputs per date.
+
+    Raises:
+        ValidationError: when the walk passes year 1 (as ``add_months`` would).
+    """
+    eom = eom and is_end_of_month(maturity)          # add_months applies eom only to a month-end
+    total = maturity.year * 12 + (maturity.month - 1)
+    step, day = frequency.months, maturity.day
+    months_back = 0
+    while True:
+        year, month0 = divmod(total - months_back, 12)
+        if year < 1:
+            raise ValidationError(f"add_months({maturity}, {-months_back}) is outside the supported date range")
+        last = monthrange(year, month0 + 1)[1]
+        yield date(year, month0 + 1, last if eom else min(day, last))
+        months_back += step
 
 
 @dataclass(frozen=True, slots=True)
@@ -117,10 +141,10 @@ def _rolled_to_first_coupon(
 ) -> tuple[list[date], int]:
     """Grid dates from maturity back to ``first_coupon`` (descending) and its grid index."""
     coupons: list[date] = []
-    k = 0
-    while (d := grid_date(maturity, frequency, k, eom)) > first_coupon:
+    for k, d in enumerate(grid_dates(maturity, frequency, eom)):
+        if d <= first_coupon:
+            break
         coupons.append(d)
-        k += 1
     if d != first_coupon:
         raise ScheduleError(
             f"first_coupon_date {first_coupon} is not on the {frequency.name} grid rolled back "
@@ -144,10 +168,10 @@ def _rolled_to_issue(
 ) -> tuple[list[date], int]:
     """Grid dates after ``issue`` (descending) and the grid index of the first coupon."""
     coupons: list[date] = []
-    k = 0
-    while (d := grid_date(maturity, frequency, k, eom)) > issue:
+    for k, d in enumerate(grid_dates(maturity, frequency, eom)):
+        if d <= issue:
+            break
         coupons.append(d)
-        k += 1
     first_k = k - 1
     if d != issue and stub is StubType.LONG_FRONT and len(coupons) >= 2:
         coupons.pop()
@@ -215,7 +239,7 @@ def generate_schedule(
         coupons, first_k = _rolled_to_first_coupon(maturity_date, frequency, eom, first_coupon_date)
 
     coupons.reverse()
-    payments = tuple(calendar.adjust(c, business_day) for c in coupons)
+    payments = calendar.adjust_many(coupons, business_day)
     _check_increasing(payments, calendar, business_day)
     return Schedule(
         accrual_dates=(issue_date, *coupons),

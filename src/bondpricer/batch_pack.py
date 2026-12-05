@@ -87,41 +87,68 @@ def _floats(values: Iterable[float], count: int) -> np.ndarray:
     return np.fromiter(values, dtype=np.float64, count=count)
 
 
-def _pack_block(rows: Sequence[int], profiles: Sequence[CashFlowProfile], width: int) -> PackedBlock:
-    """Pack ``profiles[rows]`` into one zero-padded block of the given width."""
-    picked = [profiles[i] for i in rows]
-    r = len(picked)
-    n = np.fromiter((len(p.amounts) for p in picked), dtype=np.int64, count=r)
+def _pack_block(
+    rows: Sequence[int],
+    amounts: Sequence[Sequence[float]],
+    times: Sequence[Sequence[float]],
+    periods_per_year: Sequence[float],
+    accrued: Sequence[float],
+    width: int,
+) -> PackedBlock:
+    """Pack rows ``rows`` of the parallel per-bond sequences into one zero-padded block."""
+    r = len(rows)
+    n = np.fromiter((len(amounts[i]) for i in rows), dtype=np.int64, count=r)
     mask = np.arange(width, dtype=np.int64)[None, :] < n[:, None]
     total = int(n.sum())
-    amounts = np.zeros((r, width), dtype=np.float64)
-    times = np.zeros((r, width), dtype=np.float64)
+    a_block = np.zeros((r, width), dtype=np.float64)
+    t_block = np.zeros((r, width), dtype=np.float64)
     # Boolean-mask assignment fills row-major, matching the concatenation order below.
-    amounts[mask] = _floats(itertools.chain.from_iterable(p.amounts for p in picked), total)
-    times[mask] = _floats(itertools.chain.from_iterable(p.times for p in picked), total)
+    a_block[mask] = _floats(itertools.chain.from_iterable(amounts[i] for i in rows), total)
+    t_block[mask] = _floats(itertools.chain.from_iterable(times[i] for i in rows), total)
     block = PackedBlock(
         rows=np.asarray(rows, dtype=np.int64),
-        amounts=amounts,
-        times=times,
+        amounts=a_block,
+        times=t_block,
         mask=mask,
-        periods_per_year=_floats((float(p.periods_per_year) for p in picked), r),
-        accrued=_floats((p.accrued for p in picked), r),
+        periods_per_year=_floats((float(periods_per_year[i]) for i in rows), r),
+        accrued=_floats((accrued[i] for i in rows), r),
         n_flows=n,
     )
-    _readonly(block.rows, amounts, times, mask, block.periods_per_year, block.accrued, n)
+    _readonly(block.rows, a_block, t_block, mask, block.periods_per_year, block.accrued, n)
     return block
 
 
-def _layout(profiles: Sequence[CashFlowProfile], chunk_elems: int) -> tuple[PackedBlock, ...]:
-    """Group rows by bucket width (ascending, rows in input order), then chunk each bucket."""
+def pack_blocks(
+    amounts: Sequence[Sequence[float]],
+    times: Sequence[Sequence[float]],
+    periods_per_year: Sequence[float],
+    accrued: Sequence[float],
+    chunk_elems: int = DEFAULT_CHUNK_ELEMS,
+) -> tuple[PackedBlock, ...]:
+    """Lay out N bonds' flows as width-bucketed blocks (parallel per-bond sequences).
+
+    Groups rows by ``bucket_width`` (ascending, rows in input order), then chunks each bucket
+    to at most ``chunk_elems`` slots. Used for yield profiles (``BatchBook``) and for curve
+    spread profiles (``batch_spread.SpreadBook``), which share the kernel ``a * exp(-t * x)``.
+
+    Raises:
+        ValidationError: sequences of different lengths, an empty flow list, or bad ``chunk_elems``.
+    """
+    n = len(amounts)
+    if not len(times) == len(periods_per_year) == len(accrued) == n:
+        raise ValidationError("amounts, times, periods_per_year and accrued must have one entry per bond")
+    require_int_in_range(chunk_elems, "chunk_elems", 1, 1 << 30)
     buckets: dict[int, list[int]] = {}
-    for i, p in enumerate(profiles):
-        buckets.setdefault(bucket_width(len(p.amounts)), []).append(i)
+    for i in range(n):
+        if len(times[i]) != len(amounts[i]):
+            raise ValidationError(f"row {i}: {len(amounts[i])} amounts but {len(times[i])} times")
+        buckets.setdefault(bucket_width(len(amounts[i])), []).append(i)
     blocks = []
     for width in sorted(buckets):
         rows = buckets[width]
         step = max(1, chunk_elems // width)
-        blocks.extend(_pack_block(rows[k:k + step], profiles, width) for k in range(0, len(rows), step))
+        blocks.extend(_pack_block(rows[k:k + step], amounts, times, periods_per_year, accrued, width)
+                      for k in range(0, len(rows), step))
     return tuple(blocks)
 
 
@@ -159,8 +186,10 @@ class BatchBook:
         labels = tuple(f"#{i}" for i in range(len(profiles))) if ids is None else tuple(map(str, ids))
         if len(labels) != len(profiles):
             raise ValidationError(f"got {len(labels)} ids for {len(profiles)} profiles")
-        require_int_in_range(chunk_elems, "chunk_elems", 1, 1 << 30)
-        return cls(profiles, _layout(profiles, chunk_elems), labels)
+        blocks = pack_blocks([p.amounts for p in profiles], [p.times for p in profiles],
+                             [p.periods_per_year for p in profiles], [p.accrued for p in profiles],
+                             chunk_elems)
+        return cls(profiles, blocks, labels)
 
     @classmethod
     def from_bonds(

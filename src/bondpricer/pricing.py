@@ -24,7 +24,7 @@ from datetime import date
 from bondpricer.accrued import SettlementState, settlement_state
 from bondpricer.bond import FixedRateBond
 from bondpricer.calendar import WEEKENDS_ONLY, HolidayCalendar
-from bondpricer.cashflows import build_cashflows
+from bondpricer.cashflows import period_flows
 from bondpricer.daycount import year_fraction
 from bondpricer.enums import DayCount, YieldMethod
 from bondpricer.errors import ValidationError
@@ -110,13 +110,13 @@ def remaining_flows(
         ValidationError: settlement outside ``[issue, maturity)``.
     """
     state = settlement_state(bond, schedule, settlement)
-    flows = build_cashflows(bond, schedule, start=state.period_index)    # periods i, i+1, ...
     out: list[RemainingFlow] = []
-    for offset, cf in enumerate(flows):
-        coupon = 0.0 if (offset == 0 and state.ex_coupon) else cf.coupon
-        amount = coupon + cf.principal
+    for offset, (_, _, pay_date, _, coupon, principal) in enumerate(
+        period_flows(bond, schedule, start=state.period_index)          # periods i, i+1, ...
+    ):
+        amount = (0.0 if (offset == 0 and state.ex_coupon) else coupon) + principal
         if amount > 0.0:
-            out.append(RemainingFlow(offset, cf.pay_date, amount))
+            out.append(RemainingFlow(offset, pay_date, amount))
     return state, out
 
 

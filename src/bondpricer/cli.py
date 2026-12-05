@@ -15,7 +15,7 @@ from bondpricer import __version__
 from bondpricer.calendar import WEEKENDS_ONLY
 from bondpricer.csvio import format_cell, load_bonds, load_holidays, write_csv
 from bondpricer.curve import build_curve
-from bondpricer.engine import RESULT_COLUMNS, price_portfolio, summarise
+from bondpricer.engine import ENGINES, RESULT_COLUMNS, price_portfolio, summarise
 from bondpricer.errors import BondPricerError
 from bondpricer.marketdata import load_snapshot
 from bondpricer.report import bond_table, segment_table
@@ -27,7 +27,7 @@ def _cmd_price(args: argparse.Namespace) -> int:
     curve = build_curve(load_snapshot(args.market))
     calendar = load_holidays(args.holidays) if args.holidays else WEEKENDS_ONLY
     t1 = time.perf_counter()
-    results = price_portfolio(rows, curve, calendar)
+    results = price_portfolio(rows, curve, calendar, engine=args.engine)
     t2 = time.perf_counter()
     write_csv(args.out, RESULT_COLUMNS, ([format_cell(v) for v in r.cells()] for r in results))
     s = summarise(results)
@@ -95,6 +95,9 @@ def build_parser() -> argparse.ArgumentParser:
     pr.add_argument("--out", required=True, help="results CSV to write")
     pr.add_argument("--show", type=int, default=15, help="bonds to show in the summary table (default 15)")
     pr.add_argument("--strict", action="store_true", help="exit 1 if any bond fails")
+    pr.add_argument("--engine", choices=ENGINES, default="batch",
+                    help="batch: vectorised numpy, scalar fallback per failing row (default); "
+                         "scalar: the reference engine row by row")
     pr.set_defaults(func=_cmd_price)
 
     g = sub.add_parser("generate", help="write seeded sample data (bonds, market, holidays)")

@@ -5,15 +5,25 @@ For each bond row, with the curve's valuation date as the trade date:
 1. settlement = trade date + ``settlement_days`` business days (holiday calendar);
 2. cash-flow profile (scalar reference code);
 3. curve clean price (``price_from_curve``), reported for every bond;
-4. yield: the quoted ``ytm``; or solved (batch engine) from the quoted ``clean_price``;
-   or, with no quote, solved from the CURVE clean price;
-5. price and risk at that yield (batch engine);
+4. yield: the quoted ``ytm``; or solved from the quoted ``clean_price``; or, with no quote,
+   solved from the CURVE clean price;
+5. price and risk at that yield;
 6. Z-spread of the clean price over the curve.
 
+Steps 1-3 build each bond's profiles with the scalar reference code (date logic). Steps 4-6
+run on the chosen ``engine``:
+
+* ``"batch"`` (default): vectorised numpy solves (``batch.solve_yields_rows``,
+  ``batch.risk_rows``, ``batch_spread.z_spreads_rows``). Only rows the vectorised kernels
+  cannot finish (no convergence, out of domain, overflow) are recomputed by the scalar engine.
+* ``"scalar"``: the scalar reference engine row by row.
+
+The two agree to within 1e-10 on every number, and produce identical text (ids, dates, quote
+sources and error messages) because failing rows always go through the scalar code (tested).
+
 Bad rows never stop the run. A row that fails at any step carries an ``error`` message and
-empty numbers (never NaN). If a batch call rejects its input, that step is redone row by row
-with the scalar engine, so only the offending rows fail. A Z-spread failure on an otherwise
-priced bond leaves ``z_spread`` empty and is reported in ``error``, prefixed ``z_spread:``.
+empty numbers (never NaN). A Z-spread failure on an otherwise priced bond leaves ``z_spread``
+empty and is reported in ``error``, prefixed ``z_spread:``.
 """
 
 import math
@@ -22,13 +32,14 @@ from dataclasses import dataclass
 from datetime import date
 
 from bondpricer.accrued import settlement_from_trade
-from bondpricer.batch import risk_batch, solve_yields
+from bondpricer.batch import risk_rows, solve_yields_rows
 from bondpricer.batch_pack import BatchBook
+from bondpricer.batch_spread import SpreadBook, z_spreads_rows
 from bondpricer.calendar import WEEKENDS_ONLY, HolidayCalendar
 from bondpricer.csvio import BondRow
 from bondpricer.curve import ZeroCurve
 from bondpricer.curve_pricing import SpreadProfile, spread_profile_from_flows, z_spread_from_profile
-from bondpricer.errors import BondPricerError
+from bondpricer.errors import BondPricerError, ValidationError
 from bondpricer.pricing import CashFlowProfile, profile_from_flows, remaining_flows
 from bondpricer.risk import RiskMetrics, risk_from_profile
 from bondpricer.solver import solve_yield
@@ -38,6 +49,7 @@ RESULT_COLUMNS = (
     "accrued", "macaulay_duration", "modified_duration", "convexity", "dv01", "dv01_fd", "elasticity",
     "curve_clean_price", "z_spread", "error",
 )
+ENGINES = ("batch", "scalar")
 
 
 @dataclass(frozen=True, slots=True)
@@ -109,44 +121,58 @@ def _prepare(work: _Work, curve: ZeroCurve, calendar: HolidayCalendar) -> None:
     _per_row(work, work.live(), one)
 
 
-def _solve(work: _Work) -> None:
+def _try(fn: Callable[[], float | RiskMetrics]) -> float | RiskMetrics | BondPricerError:
+    try:
+        return fn()
+    except BondPricerError as exc:
+        return exc
+
+
+def _solve(work: _Work, batch: bool) -> None:
     for i in work.live():
         if work.rows[i].ytm is not None:
             work.ytm[i] = work.rows[i].ytm
     need = [i for i in work.live() if work.rows[i].ytm is None]
     targets = [(work.rows[i].clean_price if work.rows[i].clean_price is not None else work.curve_clean[i])
                + work.profiles[i].accrued for i in need]
-    try:
-        solved = solve_yields(BatchBook.from_profiles([work.profiles[i] for i in need]), targets)
-        work.ytm.update(zip(need, solved.ytm.tolist()))
-    except BondPricerError:                       # isolate the bad rows with the scalar solver
-        target_of = dict(zip(need, targets))
+    profiles = [work.profiles[i] for i in need]
+    if batch:
+        solved = solve_yields_rows(BatchBook.from_profiles(profiles), targets)
+    else:
+        solved = [_try(lambda p=p, t=t: solve_yield(p, t).ytm) for p, t in zip(profiles, targets)]
+    for i, res in zip(need, solved):
+        if isinstance(res, BondPricerError):
+            work.errors[i] = str(res)
+        else:
+            work.ytm[i] = res
 
-        def one(i: int) -> None:
-            work.ytm[i] = solve_yield(work.profiles[i], target_of[i]).ytm
 
-        _per_row(work, need, one)
-
-
-def _risk(work: _Work) -> None:
+def _risk(work: _Work, batch: bool) -> None:
     live = work.live()
-    try:
-        r = risk_batch(BatchBook.from_profiles([work.profiles[i] for i in live]), [work.ytm[i] for i in live])
-        work.risk.update((i, r.row(k)) for k, i in enumerate(live))
-    except BondPricerError:                       # isolate the bad rows with the scalar engine
+    profiles, ytms = [work.profiles[i] for i in live], [work.ytm[i] for i in live]
+    if batch:
+        results = risk_rows(BatchBook.from_profiles(profiles), ytms)
+    else:
+        results = [_try(lambda p=p, y=y: risk_from_profile(p, y)) for p, y in zip(profiles, ytms)]
+    for i, res in zip(live, results):
+        if isinstance(res, BondPricerError):
+            work.errors[i] = str(res)
+        else:
+            work.risk[i] = res
 
-        def one(i: int) -> None:
-            work.risk[i] = risk_from_profile(work.profiles[i], work.ytm[i])
 
-        _per_row(work, live, one)
-
-
-def _zspreads(work: _Work) -> None:
-    for i in work.live():
-        try:
-            work.zspread[i] = z_spread_from_profile(work.curve_profiles[i], work.risk[i].clean_price)
-        except BondPricerError as exc:
-            work.notes[i] = f"z_spread: {exc}"
+def _zspreads(work: _Work, batch: bool) -> None:
+    live = work.live()
+    profiles, cleans = [work.curve_profiles[i] for i in live], [work.risk[i].clean_price for i in live]
+    if batch:
+        results = z_spreads_rows(SpreadBook.from_profiles(profiles), cleans)
+    else:
+        results = [_try(lambda p=p, c=c: z_spread_from_profile(p, c)) for p, c in zip(profiles, cleans)]
+    for i, res in zip(live, results):
+        if isinstance(res, BondPricerError):
+            work.notes[i] = f"z_spread: {res}"
+        else:
+            work.zspread[i] = res
 
 
 def _quote_source(row: BondRow) -> str:
@@ -170,15 +196,26 @@ def _result(work: _Work, i: int) -> PricingResult:
 
 
 def price_portfolio(
-    rows: Sequence[BondRow], curve: ZeroCurve, calendar: HolidayCalendar = WEEKENDS_ONLY
+    rows: Sequence[BondRow],
+    curve: ZeroCurve,
+    calendar: HolidayCalendar = WEEKENDS_ONLY,
+    *,
+    engine: str = "batch",
 ) -> list[PricingResult]:
-    """Price every row against ``curve``; output is in input order, one result per row."""
+    """Price every row against ``curve``; output is in input order, one result per row.
+
+    Raises:
+        ValidationError: ``engine`` is not one of ``ENGINES``.
+    """
+    if engine not in ENGINES:
+        raise ValidationError(f"engine must be one of {ENGINES}, got {engine!r}")
+    batch = engine == "batch"
     errors = {i: r.error or "no bond on this row" for i, r in enumerate(rows) if r.error or r.bond is None}
     work = _Work(rows, errors, {}, {}, {}, {}, {}, {}, {}, {})
     _prepare(work, curve, calendar)
-    _solve(work)
-    _risk(work)
-    _zspreads(work)
+    _solve(work, batch)
+    _risk(work, batch)
+    _zspreads(work, batch)
     return [_result(work, i) for i in range(len(rows))]
 
 

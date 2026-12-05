@@ -15,11 +15,13 @@ the yield level (e.g. y moving from 7.00% to 7.07%), not per 1 percentage point.
 y = 0 and changes sign for negative yields.
 """
 
-from dataclasses import dataclass
+import math
+from dataclasses import dataclass, fields
 from datetime import date
 
 from bondpricer.bond import FixedRateBond
 from bondpricer.calendar import WEEKENDS_ONLY, HolidayCalendar
+from bondpricer.errors import ValidationError
 from bondpricer.pricing import CashFlowProfile, build_profile, dirty_price, price_moments
 
 ONE_BP = 1e-4
@@ -41,28 +43,53 @@ class RiskMetrics:
     elasticity: float
 
 
-def risk_from_profile(profile: CashFlowProfile, ytm: float) -> RiskMetrics:
-    """Compute price and analytic sensitivities from a prepared profile."""
+def not_representable(ytm: float) -> ValidationError:
+    """The error for a yield whose price or risk measures do not fit in a float (shared with
+    the batch engine so both report identical messages)."""
+    why = "too close to -m" if ytm < 0.0 else "too large"
+    return ValidationError(f"price/risk at ytm {ytm!r} is not representable as a float: yield is {why}")
+
+
+def _risk(profile: CashFlowProfile, ytm: float) -> RiskMetrics:
     p, s1, s2 = price_moments(profile, ytm)
+    p_dn, p_up = dirty_price(profile, ytm - ONE_BP), dirty_price(profile, ytm + ONE_BP)
     m = float(profile.periods_per_year)
     growth = 1.0 + ytm / m
+    convexity_den = (m * growth) ** 2 * p
+    if not math.isfinite(convexity_den):                # Python's float * overflows to inf silently
+        raise OverflowError
     dp_dy = -s1 / (m * growth)
-    macaulay = s1 / (m * p)
     modified = -dp_dy / p
-    convexity = s2 / ((m * growth) ** 2 * p)
-    dv01_fd = (dirty_price(profile, ytm - ONE_BP) - dirty_price(profile, ytm + ONE_BP)) / 2.0
     return RiskMetrics(
         ytm=ytm,
         dirty_price=p,
         clean_price=p - profile.accrued,
         accrued=profile.accrued,
-        macaulay_duration=macaulay,
+        macaulay_duration=s1 / (m * p),
         modified_duration=modified,
-        convexity=convexity,
+        convexity=s2 / convexity_den,
         dv01=-dp_dy * ONE_BP,
-        dv01_fd=dv01_fd,
+        dv01_fd=(p_dn - p_up) / 2.0,
         elasticity=-modified * ytm,
     )
+
+
+def risk_from_profile(profile: CashFlowProfile, ytm: float) -> RiskMetrics:
+    """Compute price and analytic sensitivities from a prepared profile.
+
+    Raises:
+        ValidationError: invalid ytm, ``ytm - 1bp <= -m``, or a yield so close to -m or so
+            large that a price, moment or risk measure is not a finite float with P > 0. These
+            are ``ValidationError`` (not ``OverflowError``/``ZeroDivisionError``) so a portfolio
+            run fails only that bond, and no inf/NaN is ever returned.
+    """
+    try:
+        r = _risk(profile, ytm)
+    except (OverflowError, ZeroDivisionError):
+        raise not_representable(ytm) from None
+    if not (r.dirty_price > 0.0 and all(math.isfinite(getattr(r, f.name)) for f in fields(r))):
+        raise not_representable(ytm)
+    return r
 
 
 def risk_metrics(

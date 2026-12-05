@@ -6,6 +6,7 @@ import pytest
 
 from bondpricer.bond import FixedRateBond
 from bondpricer.enums import DayCount, Frequency, YieldMethod
+from bondpricer.errors import ValidationError
 from bondpricer.pricing import build_profile, dirty_price
 from bondpricer.risk import ONE_BP, risk_from_profile, risk_metrics
 from factories import random_cases
@@ -78,6 +79,26 @@ def test_risk_prices_are_consistent() -> None:
     assert r.clean_price + r.accrued == pytest.approx(r.dirty_price, rel=1e-15)
     assert r.macaulay_duration > r.modified_duration > 0.0
     assert r.ytm == 0.0731
+
+
+def test_overflow_is_a_validation_error_not_a_crash() -> None:
+    """A yield a hair above -m makes v^t overflow; that must be a BondPricerError (one bad
+    portfolio row), never a raw OverflowError or an inf/NaN result."""
+    long = FixedRateBond("L", date(2023, 8, 14), date(2073, 8, 14), 0.07, Frequency.SEMI_ANNUAL,
+                         DayCount.THIRTY_360)
+    prof = build_profile(long, SETTLE)
+    with pytest.raises(ValidationError, match="too close to -m"):
+        risk_from_profile(prof, -1.99999999)              # math.exp raises OverflowError inside
+    with pytest.raises(ValidationError, match="too close to -m"):
+        risk_from_profile(prof, -1.999)                   # fsum's intermediate overflow
+    with pytest.raises(ValidationError, match="too close to -m"):
+        risk_from_profile(prof, -1.99839063416329)        # P ~ 1e307 finite, S1/S2 silently inf
+    with pytest.raises(ValidationError, match="must be >"):
+        risk_from_profile(build_profile(GSEC, SETTLE), -2.0 + 0.5 * ONE_BP)  # P finite; y - 1bp < -m
+    with pytest.raises(ValidationError, match="too large"):
+        risk_from_profile(prof, 1e300)                    # (m (1 + y/m))^2 overflows
+    tiny = risk_from_profile(prof, 1e100)                # absurd but representable: no false alarm
+    assert 0.0 < tiny.dirty_price < 1e-50 and tiny.convexity > 0.0
 
 
 # --- invariants on seeded random bonds -------------------------------------------------------

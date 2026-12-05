@@ -166,9 +166,21 @@ def test_convexity_positive_for_option_free_bonds(risks: list[RiskMetrics]) -> N
 # --- 4. dirty == clean + accrued ----------------------------------------------------------------
 
 def test_dirty_equals_clean_plus_accrued(cases: list[Case], risks: list[RiskMetrics]) -> None:
-    """clean is DEFINED as dirty - accrued, so that subtraction holds bit-exactly. Adding
-    accrued back is a second rounded operation, so it reproduces dirty to within 1 ulp (exact
-    in ~99% of cases; IEEE-754 cannot promise more)."""
+    """Why two assertions instead of a literal `dirty == clean + accrued`:
+
+    The engine computes dirty from the cash flows and DEFINES clean = fl(dirty - accrued),
+    so `dirty - accrued == clean` reproduces the engine's own operation and holds bit-exactly.
+
+    `clean + accrued` is a *second*, independently rounded IEEE-754 operation, and floating-point
+    subtraction followed by addition is not an exact inverse. Example with ordinary-looking
+    prices:   dirty = 102.125198, accrued = 1.047936
+              clean = dirty - accrued      = 101.07726199999999
+              clean + accrued              = 102.12519799999998   (1 ulp below dirty)
+    No choice of formula can make both directions exact for every input, so the strongest
+    true statement is: subtraction exact, addition within 1 ulp of dirty (|err| <= ~1.4e-14
+    at a price of 100). On this 5,000-bond set the addition is bit-exact for ~99% of bonds.
+    Making it exact everywhere would need decimal arithmetic or storing a rounded clean that
+    no longer equals dirty - accrued, both worse trade-offs for a pricing engine."""
     for c, r in zip(cases, risks):
         assert r.dirty_price - r.accrued == r.clean_price
         assert abs((r.clean_price + r.accrued) - r.dirty_price) <= math.ulp(r.dirty_price)

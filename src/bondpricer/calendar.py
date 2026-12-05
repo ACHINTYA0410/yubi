@@ -109,6 +109,39 @@ class HolidayCalendar:
         rolled = self._following(d)
         return rolled if rolled.month == d.month else self._preceding(d)
 
+    def adjust_many(self, dates: Iterable[date], convention: BusinessDayConvention) -> tuple[date, ...]:
+        """``adjust`` applied to every date, with the convention validated once (schedule
+        generation rolls hundreds of dates per bond; this is its hot loop).
+
+        Raises:
+            ConventionError: if ``convention`` is not a ``BusinessDayConvention``.
+            ValidationError: if any element is not a ``date``.
+        """
+        if not isinstance(convention, BusinessDayConvention):
+            raise ConventionError(
+                f"convention must be a BusinessDayConvention (use .parse for strings), got {convention!r}"
+            )
+        dates = tuple(require_date(d, "d") for d in dates)
+        if convention is BusinessDayConvention.UNADJUSTED:
+            return dates
+        weekend, holidays = self.weekend, self.holidays
+
+        def roll(d: date, step: timedelta) -> date:
+            while d.weekday() in weekend or d in holidays:
+                d += step
+            return d
+
+        out = []
+        for d in dates:
+            if convention is BusinessDayConvention.PRECEDING:
+                out.append(roll(d, -_ONE_DAY))
+                continue
+            rolled = roll(d, _ONE_DAY)
+            if convention is BusinessDayConvention.MODIFIED_FOLLOWING and rolled.month != d.month:
+                rolled = roll(d, -_ONE_DAY)
+            out.append(rolled)
+        return tuple(out)
+
     def add_business_days(self, d: date, n: int) -> date:
         """Return the date ``n`` business days after ``d`` (``n >= 0``).
 

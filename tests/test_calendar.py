@@ -129,3 +129,22 @@ def test_from_dates_dedupes_and_is_order_independent() -> None:
     a = HolidayCalendar.from_dates([XMAS_2024, GOOD_FRIDAY_2024, XMAS_2024], name="X")
     b = HolidayCalendar.from_dates([GOOD_FRIDAY_2024, XMAS_2024], name="X")
     assert a == b and len(a.holidays) == 2
+
+
+def test_adjust_many_equals_adjust_for_every_convention() -> None:
+    rng = np.random.default_rng(11)
+    base = date(2024, 1, 1)
+    holidays = [base + timedelta(days=int(d)) for d in rng.integers(0, 3 * 365, size=120)]
+    cal = HolidayCalendar.from_dates(holidays, name="T")
+    days = [base + timedelta(days=int(d)) for d in rng.integers(0, 3 * 365, size=600)]
+    days += [date(2024, 3, 30), date(2024, 3, 31), date(2024, 6, 1)]      # month-end MF cases
+    for conv in BDC:
+        assert cal.adjust_many(days, conv) == tuple(cal.adjust(d, conv) for d in days), conv
+        assert cal.adjust_many([], conv) == ()
+
+
+def test_adjust_many_validates() -> None:
+    with pytest.raises(ConventionError):
+        WEEKENDS_ONLY.adjust_many([date(2024, 1, 1)], "FOLLOWING")  # type: ignore[arg-type]
+    with pytest.raises(ValidationError):
+        WEEKENDS_ONLY.adjust_many([datetime(2024, 1, 1)], BDC.FOLLOWING)
