@@ -259,7 +259,7 @@ Results are bit-identical on the same platform and numpy build. Across CPUs, num
 
 ## Testing
 
-`make test` runs the full suite: 721 tests, about 50 s. `make smoke` runs 666 of them in under 10 s; `make run` uses the smoke subset.
+`make test` runs the full suite: 721 tests, about 50 s; 51 external-reference checks are skipped until spreadsheet values are pasted. `make smoke` runs 666 of them in under 10 s; `make run` uses the smoke subset.
 
 | Area | Examples |
 |---|---|

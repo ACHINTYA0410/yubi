@@ -1,70 +1,87 @@
-# Submission: Problem 1, High-Precision Bond Pricing Engine
+# Submission Header: Problem 1 – High-Precision Bond Pricing Engine
 
-## Run it
+**Candidate Name:** <NAME>
 
-```bash
-docker build -t bondpricer . && docker run --rm bondpricer
-```
+**Institution & Roll Identifier:** <COLLEGE> | <ROLL>
 
-The container generates seeded sample data (5,050 bonds), runs the smoke test subset, prices the book, and prints a summary table. CI times a cold build plus run on every push and fails if it exceeds 180 s ([ci.yml](.github/workflows/ci.yml)). The same flow runs locally with `make run`, and the full suite with `make test`. [README.md](README.md) has every command, the file formats, the conventions and the design.
+**GitHub Repository Link:** https://github.com/ACHINTYA0410/yubi
 
-## Requirements checklist
+**Target Commit Hash:** <SHA — I will fill this in last>
 
-| Requirement | How it is met | Evidence |
-|---|---|---|
-| Python 3.12, exact pins | `python:3.12.8-slim-bookworm`, pinned by digest; every package `==`-pinned, including the test tool's dependencies. pip installs wheels only, then runs `pip check`. Every pin was confirmed to have a cp312 manylinux x86_64 wheel or a pure-Python wheel. | [Dockerfile](Dockerfile), [requirements.txt](requirements.txt), [pyproject.toml](pyproject.toml) |
-| README, SUBMISSION, Dockerfile, Makefile, `src/`, `tests/` | all present | repo root |
-| One command, end to end, < 3 min | `docker run` runs `make run`. It took 23 s locally on a laptop, excluding the image build. CI enforces the 180 s budget on a cold build plus run. | [Makefile](Makefile), [ci.yml](.github/workflows/ci.yml) |
-| Unit, edge-case and invariant tests | 660 tests: unit tests for every module; 8 invariants over 5,000 seeded bonds; 10,000-bond batch/scalar parity; adversarial inputs | [tests/](tests/), [test_invariants.py](tests/test_invariants.py), [test_adversarial.py](tests/test_adversarial.py) |
-| No hardcoded outputs | Sample data is generated from a seed. Each test's expected values come from closed forms, an independent reference engine, or identities. No answers are stored anywhere. | [sampledata.py](src/bondpricer/sampledata.py) |
-| Deterministic, bit-identical | Fixed summation order (`math.fsum`; numpy row sums whose order depends only on the bond); no threads or BLAS; seeded randomness; `repr` floats and `\n` line endings. The tests rerun everything and compare bytes. | [batch.py](src/bondpricer/batch.py) docstring; determinism tests in `test_batch`, `test_engine`, `test_cli` and `test_invariants` |
+## 1. Problem Definition
 
-## Results
+Price fixed-rate bonds to 1e-10 under Indian conventions (G-sec street yield, SEBI XIRR, RBI T-bill simple yield): yield, prices, accrued interest, duration, convexity, DV01, curve price and Z-spread. Output must be bit-identical and fast at 10,000+ bonds.
 
-- **Batch vs scalar parity:** on 10,000 random bonds covering every convention, prices agree within 1e-13, yields within 1e-14 and convexity within 3e-13. That is roughly 1,000× inside the required 1e-10.
-- **Pricing pipeline:** with the batch engine and the scalar engine on the same book, every text cell (ids, dates, error messages) is identical, and every number agrees within 1e-10.
-- **Speed:** pricing 10,050 bonds end to end takes about 8 s. The yield, risk and Z-spread maths takes 0.65 s of that in the batch engine, against 5.2 s in the scalar engine.
-- **Robustness:** bad rows never stop a run. Each failing row reports its own error, and the output never contains NaN.
+## 2. Solution Approach with Use Case
 
-Benchmark (`make bench`, one thread, AMD Ryzen 5 7530U, Windows, Python 3.11.4, numpy 2.4.4):
+1. The user supplies CSVs of term sheets (with optional quotes), the curve and holidays.
+2. `price` validates every row and reports all errors together. Percent typos (`7.18`) are rejected.
+3. Each bond gets a schedule, T+1 settlement, accrued interest and remaining flows, then its yield (Newton, Brent fallback) or price.
+4. It writes `results.csv`. A failing bond records its own error and never stops the run.
 
-| N bonds | scalar (bonds/s) | batch, incl. packing (bonds/s) | batch, pre-packed (bonds/s) | batch speed-up |
-|---:|---:|---:|---:|---:|
-| 1,000 | 2,327 | 23,849 | 39,543 | 10.3× |
-| 10,000 | 2,506 | 34,755 | 51,068 | 13.9× |
-| 100,000 | 2,479¹ | 34,757 | 58,940 | 14.0× |
-| 1,000,000 | 2,451¹ | 34,650 | 40,210 | 14.1× |
+Trade-offs: strict parsing (a silent unit error is worse than a rejection); one formula for all conventions; correctness before speed.
 
-Latency:
+## 3. User Interface Design
 
-- **Scalar, per bond:** p50 247 µs, p95 1.4 ms, p99 2.7 ms.
-- **Batch, per call of 10,000 bonds:** p50 284 ms, p99 314–378 ms, about 29 µs per bond.
-- **Building profiles (setup, not included above):** 1,711 bonds/s, p50 368 µs.
+- **CLI:** `price` (`--engine batch|scalar`, `--strict`), `generate`, `bench`.
+- **Exit codes:** 0 OK, 1 some bonds failed, 2 bad input.
 
-¹ At 100k and 1M bonds, scalar timing is measured on a 20,000-bond sample. Bonds above 10k cycle through a pool of 10,000 distinct bonds, streamed so memory stays constant. The pre-packed rate varies by roughly ±20% between runs on this laptop.
+`results.csv` has one row per bond, in input order: ytm, prices, accrued interest, durations, convexity, analytic and finite-difference DV01, curve price, Z-spread, error. Floats use `repr` and round-trip exactly.
 
-## Design decisions
+## 4. System Architecture & Technical Approach
 
-1. **Scalar reference engine first, batch engine second.** The scalar engine is plain Python with `math.fsum`, so it is easy to check. The vectorised engine is then held to it by parity tests on every result.
-2. **One pricing form for every convention:** `P(y) = Σ a_j (1 + y/m)^(−t_j)`. STREET, SEBI XIRR and RBI T-bill simple yield differ only in `m` and `t_j`. The solver, risk measures and batch kernels are therefore written once.
-3. **Width-bucketed padded arrays.** Each bond's row width depends only on its own number of cash flows. That keeps padding below 2× and makes each result independent of which other bonds share the batch.
-4. **Bad rows are isolated.**
-   - The batch engine hands only the rows it cannot finish to the scalar engine, which produces the error message.
-   - Input files are validated strictly. All problems in a file are reported at once, and percent-for-decimal typos like `7.18` are rejected.
-5. **Curve: log-linear interpolation of discount factors, with exact bootstrapping of par yields.** Every bootstrap instrument reprices exactly, discount factors always stay positive, and the Z-spread is solved on the same cash flows as the yield.
+All conventions use P(y) = Σ a_j (1+y/m)^(−t_j):
+- **STREET:** m = frequency, t in coupon periods.
+- **XIRR:** m = 1, t in ACT/365 years.
+- **SIMPLE:** m = 365/d, t = 1.
 
-## Assumptions and limitations
+Duration and convexity come from the moments Σ a t v^t and Σ a t(t+1) v^t. The curve uses exactly bootstrapped log-linear discount factors. Profiles are frozen, validated dataclasses, packed into padded structure-of-arrays blocks bucketed by flow count.
 
-The conventions are Indian by default:
+The scalar engine (Python, `math.fsum`) is auditable and defines correctness. The numpy engine is 14× faster and must match it within 1e-10 (measured: 3e-12). Failing rows are redone by the scalar engine.
 
-- G-secs: semi-annual, 30/360, street yield.
-- Corporate bonds: ACT/365F, SEBI XIRR.
-- T-bills: RBI simple yield.
-- Settlement: T+1 on a weekends-plus-holidays calendar.
+## 5. Invariants, Concurrency & Edge Conditions
 
-Every convention can be changed per bond. Each assumption is stated in a code comment where it applies, and all of them are listed in [README.md#assumptions](README.md#assumptions). Main limitations:
+Invariants checked over 5,000 seeded bonds:
+- yield↔price round trip;
+- price decreasing and convex in yield;
+- `dirty − accrued == clean` bit-exactly, and clean + accrued within 1 ulp of dirty;
+- analytic DV01 equals the finite difference plus the predicted h³ term;
+- discounted flows sum to dirty;
+- batch equals scalar;
+- reruns are bit-identical.
 
-- fixed-rate, option-free bullet bonds only;
-- the XIRR year is always 365 days;
-- one curve per run;
-- the sample holiday calendar is illustrative.
+Concurrency: single-threaded with BLAS pinned, so summation order is fixed. Rows are independent, so sharding stays deterministic.
+
+Edge cases: settlement on a coupon date or leap day, ex-coupon, stubs, month-end rolls, zero coupons, final period, unsolvable prices, ytm near −m or 1e300 (row error, never NaN), malformed CSV.
+
+## 6. Empirical Benchmarks & Performance Metrics
+
+**Local** (`make bench`, `out/benchmarks.json`): AMD Ryzen 5 7530U, one thread, Windows 11, Python 3.11.4, numpy 2.4.4.
+- **Throughput:** scalar 2,327–2,506 bonds/s. Batch: 23,849 (1k), 34,755 (10k), 34,650 (1M).
+- **Latency:** scalar p50 247 µs and p99 2.7 ms per bond; batch p50 284 ms per 10k-bond call.
+- **End to end:** `price` on 10,050 bonds takes 8.0 s, including 0.65 s of maths.
+
+**CI** (GitHub Actions, python:3.12.8 image): cold docker build 31 s + run 12 s = 43 s (budget 180 s). The full suite passes there.
+
+## 7. Trade-Off Analysis & Scalability Limits
+
+At 10× (100k bonds) the maths takes about 7 s. The bottleneck is schedule building: pure-Python date work at ~0.7 ms per bond, ~70 s (90% of the run). Memory is bounded by 10k-bond chunks; the CSV is loaded whole.
+
+Remedies:
+1. Cache schedules and packed arrays by term sheet. Only quotes change daily; the pre-packed path reaches 40–59k bonds/s.
+2. Shard bonds across processes and reassemble them in input order.
+3. Columnar input, so schedule generation can be vectorised.
+
+## 8. AI Assistance Audit Log
+
+**Tools:** Claude Code (Anthropic, Claude Opus 5.5): code, tests, documentation.
+
+**a) Exact float equality.** The AI-written spec required `dirty == clean + accrued` exactly, which IEEE-754 cannot guarantee (dirty 102.125198, accrued 1.047936: the sum is 1 ulp low). Fix: a bit-exact `dirty − accrued == clean` invariant plus a 1-ulp bound.
+
+**b) DV01 tolerance.** The spec's 1e-6 tolerance was below the 1bp finite-difference truncation error. Measuring the gap showed it equals h³P‴/6 (≈1.4e-6). Fix: assert that predicted term.
+
+**c) Underscores in numbers.** The CSV parser accepted `0.0_7` as 0.07 because Python's `float()` allows underscores. Fix: a strict decimal parser.
+
+**d) Missing Python build.** CI assumed setup-python had 3.12.8 for `ubuntu-latest`; that runner is now Ubuntu 26.04 and has none. Fix: tests run inside the digest-pinned image.
+
+**e) Extreme yields.** A ytm near −m raised `OverflowError`, and ytm=1e300 gave NaN durations in batch. Fix: a shared representability check that fails only that row.
