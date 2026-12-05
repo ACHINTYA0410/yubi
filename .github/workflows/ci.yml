@@ -31,6 +31,8 @@ jobs:
           end=$(date +%s)
           build_s=$((built - start)); run_s=$((end - built)); total=$((end - start))
           echo "docker build ${build_s}s + docker run ${run_s}s = ${total}s (budget ${budget}s)"
+          # Also as an annotation: unlike the step summary, annotations are readable without signing in.
+          echo "::notice title=Docker end-to-end timing::docker build ${build_s}s + docker run ${run_s}s = ${total}s (budget ${budget}s)"
           {
             echo "### Docker end-to-end"
             echo "| step | seconds |"
