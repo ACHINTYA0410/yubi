@@ -33,8 +33,8 @@ def _cmd_price(args: argparse.Namespace) -> int:
     s = summarise(results)
     print(f"valuation date {curve.valuation_date} | calendar {calendar.name} | {s['bonds']:,} bonds: "
           f"{s['priced']:,} priced, {s['errors']:,} errors")
-    print(f"load {t1 - t0:.2f}s, price {t2 - t1:.2f}s ({len(results) / max(t2 - t1, 1e-9):,.0f} bonds/s "
-          f"end-to-end incl. schedules, curve price and Z-spread)\n")
+    print(f"load {t1 - t0:.2f}s, price {t2 - t1:.2f}s with the {args.engine} engine "
+          f"({len(results) / max(t2 - t1, 1e-9):,.0f} bonds/s end-to-end incl. schedules, curve price and Z-spread)\n")
     print(bond_table(results, args.show))
     print("\nBy yield method and quote source:")
     print(segment_table(results))

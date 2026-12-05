@@ -116,7 +116,7 @@ def sample_book(tmp_path_factory: pytest.TempPathFactory) -> tuple[list[BondRow]
     from bondpricer.sampledata import generate
 
     d = tmp_path_factory.mktemp("engine_parity")
-    paths = generate(d, seed=4242, n_random=600)
+    paths = generate(d, seed=4242, n_random=250)        # 10k-bond parity runs in test_batch.py
     rows = [*load_bonds(paths["bonds"]), *_rows(*ADVERSARIAL)]
     return rows, build_curve(load_snapshot(paths["market"])), load_holidays(paths["holidays"])
 

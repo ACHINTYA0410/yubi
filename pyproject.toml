@@ -28,3 +28,6 @@ where = ["src"]
 pythonpath = ["src"]
 testpaths = ["tests"]
 addopts = "-q --strict-markers"
+markers = [
+    "smoke: fast subset run by `make run` (assigned in tests/conftest.py); `make test` runs everything",
+]

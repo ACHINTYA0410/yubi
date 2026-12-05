@@ -85,3 +85,22 @@ def test_parser_rejects_bad_sizes() -> None:
         build_parser().parse_args(["bench", "--sizes", "10,abc"])
     with pytest.raises(SystemExit):
         build_parser().parse_args(["bench", "--sizes", "0"])
+
+
+def test_scalar_engine_flag_gives_same_book(data_dir: Path, tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
+    a, b = tmp_path / "batch.csv", tmp_path / "scalar.csv"
+    assert _price(data_dir, a) == 0
+    assert "with the batch engine" in capsys.readouterr().out
+    assert _price(data_dir, b, "--engine", "scalar") == 0
+    assert "with the scalar engine" in capsys.readouterr().out
+    ra = a.read_text(encoding="utf-8").splitlines()
+    rb = b.read_text(encoding="utf-8").splitlines()
+    assert len(ra) == len(rb) and ra[0] == rb[0]
+    for la, lb in zip(ra[1:], rb[1:]):
+        for x, y in zip(la.split(","), lb.split(",")):
+            try:
+                assert abs(float(x) - float(y)) <= 1e-10
+            except ValueError:
+                assert x == y
+    with pytest.raises(SystemExit):
+        build_parser().parse_args(["price", "--bonds", "b", "--market", "m", "--out", "o", "--engine", "gpu"])
