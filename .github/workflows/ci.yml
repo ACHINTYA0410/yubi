@@ -16,7 +16,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: docker build + docker run, timed together
         shell: bash
@@ -45,18 +45,23 @@ jobs:
           fi
 
   test:
-    name: make test (ubuntu-latest, Python 3.12.8)
+    # Runs on ubuntu-latest, inside the same digest-pinned Python 3.12.8 image as the Dockerfile.
+    # setup-python only builds 3.12.8 up to Ubuntu 24.04, and ubuntu-latest is now 26.04. The
+    # container also makes the tests use exactly the submission's interpreter on any runner image.
+    name: make test (ubuntu-latest, python:3.12.8 container)
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    container:
+      image: python:3.12.8-slim-bookworm@sha256:2199a62885a12290dc9c5be3ca0681d367576ab7bf037da120e564723292a2f0
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12.8"
+      - name: Install make
+        run: apt-get update && apt-get install -y --no-install-recommends make
 
       - name: Install pinned dependencies (wheels only)
         run: |
+          python --version
           python -m pip install --only-binary=:all: -r requirements.txt
           python -m pip check
 
