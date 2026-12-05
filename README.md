@@ -20,7 +20,7 @@ Dependencies: Python 3.12, numpy, scipy (one root-finder) and pytest. Every pack
 
 ```text
 src/bondpricer/   28 modules, ~4.6k lines, type-hinted, docstrings on every public function
-tests/            26 test modules, 660 tests (unit, edge case, invariant, parity, adversarial, CLI)
+tests/            27 test modules, 721 tests (unit, edge case, invariant, parity, adversarial, CLI, external reference)
 ```
 
 ## Quick start
@@ -45,7 +45,7 @@ Without Docker (Python 3.12 and GNU make):
 ```bash
 pip install --only-binary=:all: -r requirements.txt
 make run      # data -> smoke tests (~600 tests, < 10 s) -> price 5,050 bonds -> summary
-make test     # the full suite (660 tests, ~50 s)
+make test     # the full suite (721 tests, ~50 s)
 make bench    # scalar vs batch throughput and latency -> out/benchmarks.json
 ```
 
@@ -246,9 +246,20 @@ What makes it deterministic:
 
 Results are bit-identical on the same platform and numpy build. Across CPUs, numpy's SIMD `exp`/`log1p` can differ in the last bit, far below 1e-10.
 
+## Requirements compliance
+
+| Requirement | How it is met | Evidence |
+|---|---|---|
+| Python 3.12, exact pins | `python:3.12.8-slim-bookworm`, pinned by digest; every package `==`-pinned, including the test tool's dependencies. pip installs wheels only, then runs `pip check`. Every pin was confirmed to have a cp312 manylinux x86_64 wheel or a pure-Python wheel. CI runs the full suite inside the same pinned image. | [Dockerfile](Dockerfile), [requirements.txt](requirements.txt), [pyproject.toml](pyproject.toml), [ci.yml](.github/workflows/ci.yml) |
+| README, SUBMISSION, Dockerfile, Makefile, `src/`, `tests/` | all present | repo root |
+| One command, end to end, < 3 min | `docker run` runs `make run`. On GitHub Actions a cold build plus run takes 43 s (build 31 s, run 12 s); CI fails above 180 s. | [Makefile](Makefile), [ci.yml](.github/workflows/ci.yml) |
+| Unit, edge-case and invariant tests | 721 tests: unit tests for every module; 8 invariants over 5,000 seeded bonds; 10,000-bond batch/scalar parity; adversarial inputs; spreadsheet cross-check | [tests/](tests/), [test_invariants.py](tests/test_invariants.py), [test_adversarial.py](tests/test_adversarial.py), [test_external_reference.py](tests/test_external_reference.py) |
+| No hardcoded outputs | Sample data is generated from a seed. Expected test values come from closed forms, an independent reference engine, identities, or an external spreadsheet. The program stores no answers. | [sampledata.py](src/bondpricer/sampledata.py) |
+| Deterministic, bit-identical | Fixed summation order (`math.fsum`; numpy row sums whose order depends only on the bond); no threads or BLAS; seeded randomness; `repr` floats and `\n` line endings. The tests rerun everything and compare bytes. | [batch.py](src/bondpricer/batch.py) docstring; determinism tests in `test_batch`, `test_engine`, `test_cli` and `test_invariants` |
+
 ## Testing
 
-`make test` runs the full suite: 660 tests, about 50 s. `make smoke` runs about 600 of them in under 10 s; `make run` uses the smoke subset.
+`make test` runs the full suite: 721 tests, about 50 s. `make smoke` runs 666 of them in under 10 s; `make run` uses the smoke subset.
 
 | Area | Examples |
 |---|---|
@@ -256,8 +267,9 @@ Results are bit-identical on the same platform and numpy build. Across CPUs, num
 | Invariants, 5,000 seeded bonds ([test_invariants.py](tests/test_invariants.py)) | round trip; price strictly decreasing in yield; convexity > 0; `dirty = clean + accrued`; analytic vs finite-difference DV01; batch == scalar; bit-identical rerun; Σ discounted cash flows == dirty price |
 | Parity ([test_batch.py](tests/test_batch.py), [test_batch_spread.py](tests/test_batch_spread.py), [test_engine.py](tests/test_engine.py)) | 10,000-bond batch vs scalar; Z-spread batch vs scalar; the whole pipeline in both engines |
 | Adversarial ([test_adversarial.py](tests/test_adversarial.py)) | malformed CSV rows, coupon > 100%, maturity before issue, 50-year and monthly bonds, a price with no valid yield, 1 day to maturity, overflow near y = −m |
+| External reference ([test_external_reference.py](tests/test_external_reference.py)) | 10 bonds (30/360 US, ACT/ACT, ACT/365) against spreadsheet PRICE, YIELD, ACCRINT, DURATION, MDURATION; the file gives the formulas and the cases where conventions legitimately differ |
 
-The suite contains no stored expected outputs. Expected values come from closed forms, from the independent reference engine, or from identities.
+Expected values come from closed forms, the independent reference engine, identities, or (for the external reference) values typed into a spreadsheet by a person. Nothing in the suite comes from this engine's own output.
 
 ## Performance
 
