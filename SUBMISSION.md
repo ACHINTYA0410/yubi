@@ -23,10 +23,11 @@ Trade-offs: strict parsing (a silent unit error is worse than a rejection); one 
 
 ## 3. User Interface Design
 
-- **CLI:** `price` (`--engine batch|scalar`, `--strict`), `generate`, `bench`.
-- **Exit codes:** 0 OK, 1 some bonds failed, 2 bad input.
+- **CLI:** `price` (`--engine batch|scalar`, `--strict`), `generate`, `bench`, `serve`.
+- **Web UI** (`serve`): upload CSVs, price, sort, filter, download results.
+- **Exit codes:** 0 OK, 1 failed bonds, 2 bad input.
 
-`results.csv` has one row per bond, in input order: ytm, prices, accrued interest, durations, convexity, analytic and finite-difference DV01, curve price, Z-spread, error. Floats use `repr` and round-trip exactly.
+`results.csv` has one row per bond, in input order: ytm, prices, accrued interest, durations, convexity, analytic and finite-difference DV01, curve price, Z-spread, error. Floats round-trip exactly (`repr`).
 
 ## 4. System Architecture & Technical Approach
 

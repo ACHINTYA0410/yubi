@@ -1,4 +1,4 @@
-"""Command line: ``python -m bondpricer {price,generate,bench} ...``.
+"""Command line: ``python -m bondpricer {price,generate,bench,serve} ...``.
 
 Exit codes: 0 success; 1 ``--strict`` and some bonds failed; 2 unusable input file (bad header,
 bad market data, missing file) or bad arguments.
@@ -82,6 +82,13 @@ def _cmd_bench(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_serve(args: argparse.Namespace) -> int:
+    from bondpricer.web import serve
+
+    serve(args.host, args.port, quiet=not args.verbose)
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     """The argument parser (exposed for tests and ``--help``)."""
     p = argparse.ArgumentParser(prog="bondpricer", description="Deterministic fixed-rate bond pricing engine.")
@@ -114,6 +121,13 @@ def build_parser() -> argparse.ArgumentParser:
     b.add_argument("--scalar-cap", type=int, default=20_000, help="max bonds timed for the scalar engine")
     b.add_argument("--chunk", type=int, default=10_000, help="bonds per batch call")
     b.set_defaults(func=_cmd_bench)
+
+    w = sub.add_parser("serve", help="local web UI: upload CSVs, price, browse and download results")
+    w.add_argument("--host", default="127.0.0.1",
+                   help="interface to bind (default 127.0.0.1; use 0.0.0.0 inside Docker)")
+    w.add_argument("--port", type=int, default=8000)
+    w.add_argument("--verbose", action="store_true", help="log every request")
+    w.set_defaults(func=_cmd_serve)
     return p
 
 

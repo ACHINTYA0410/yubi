@@ -2,6 +2,8 @@
 #   docker build -t bondpricer . && docker run --rm bondpricer
 # Benchmarks (results written to ./out/benchmarks.json on the host):
 #   docker run --rm -v "$PWD/out:/app/out" bondpricer make bench
+# Web UI (then open http://127.0.0.1:8000/):
+#   docker run --rm -p 8000:8000 bondpricer python -m bondpricer serve --host 0.0.0.0
 #
 # Base image: exact Python patch release AND the multi-arch index digest, so the build cannot
 # drift if the tag is ever re-pushed. Debian bookworm (glibc 2.36) satisfies numpy 2.4.4's

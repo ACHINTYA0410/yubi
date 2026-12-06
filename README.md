@@ -19,8 +19,8 @@ There are two engines:
 Dependencies: Python 3.12, numpy, scipy (one root-finder) and pytest. Every package version is pinned exactly.
 
 ```text
-src/bondpricer/   28 modules, ~4.6k lines, type-hinted, docstrings on every public function
-tests/            27 test modules, 721 tests (unit, edge case, invariant, parity, adversarial, CLI, external reference)
+src/bondpricer/   29 modules, ~5.1k lines, type-hinted, docstrings on every public function
+tests/            28 test modules, 748 tests (unit, edge case, invariant, parity, adversarial, CLI, web, external reference)
 ```
 
 ## Quick start
@@ -45,7 +45,8 @@ Without Docker (Python 3.12 and GNU make):
 ```bash
 pip install --only-binary=:all: -r requirements.txt
 make run      # data -> smoke tests (~600 tests, < 10 s) -> price 5,050 bonds -> summary
-make test     # the full suite (721 tests, ~50 s)
+make test     # the full suite (748 tests, ~50 s)
+make serve    # web UI on http://127.0.0.1:8000/
 make bench    # scalar vs batch throughput and latency -> out/benchmarks.json
 ```
 
@@ -68,6 +69,25 @@ Useful options:
 - Exit codes: 0 success; 1 for `--strict` with failed rows; 2 for an unusable input file or bad arguments.
 
 A small seeded sample is committed in [data/sample/](data/sample/). Run `make data` to regenerate the full sample.
+
+### Web UI
+
+```bash
+python -m bondpricer serve            # or: make serve   -> open http://127.0.0.1:8000/
+docker run --rm -p 8000:8000 bondpricer python -m bondpricer serve --host 0.0.0.0
+```
+
+A single local page ([web.py](src/bondpricer/web.py), standard library only, no extra dependencies):
+
+1. Choose `bonds.csv`, `market.csv` and optionally `holidays.csv`, or press **Load sample data** (seeded, 250 bonds).
+2. Pick the engine and press **Price**.
+3. Read the summary tiles (bonds, priced, errors, mean YTM, mean modified duration, total DV01, engine time).
+4. Browse the results table. You can sort by any column, filter by bond id or error text, or show only failed rows. Hover over a number to see its full precision.
+5. **Download results.csv**. It is byte-identical to `bondpricer price --out` for the same inputs (tested).
+
+File-level problems, such as a bad header or bad market data, appear as the same line-numbered messages the CLI prints. Bad bond rows are flagged per row.
+
+The server binds to 127.0.0.1 and has no authentication. It reads no file named by the browser, caps uploads at 50 MB, and the page writes every value as text, never as HTML.
 
 ## Example output (`make run`, excerpt)
 
@@ -253,13 +273,13 @@ Results are bit-identical on the same platform and numpy build. Across CPUs, num
 | Python 3.12, exact pins | `python:3.12.8-slim-bookworm`, pinned by digest; every package `==`-pinned, including the test tool's dependencies. pip installs wheels only, then runs `pip check`. Every pin was confirmed to have a cp312 manylinux x86_64 wheel or a pure-Python wheel. CI runs the full suite inside the same pinned image. | [Dockerfile](Dockerfile), [requirements.txt](requirements.txt), [pyproject.toml](pyproject.toml), [ci.yml](.github/workflows/ci.yml) |
 | README, SUBMISSION, Dockerfile, Makefile, `src/`, `tests/` | all present | repo root |
 | One command, end to end, < 3 min | `docker run` runs `make run`. On GitHub Actions a cold build plus run takes 43 s (build 31 s, run 12 s); CI fails above 180 s. | [Makefile](Makefile), [ci.yml](.github/workflows/ci.yml) |
-| Unit, edge-case and invariant tests | 721 tests: unit tests for every module; 8 invariants over 5,000 seeded bonds; 10,000-bond batch/scalar parity; adversarial inputs; spreadsheet cross-check | [tests/](tests/), [test_invariants.py](tests/test_invariants.py), [test_adversarial.py](tests/test_adversarial.py), [test_external_reference.py](tests/test_external_reference.py) |
+| Unit, edge-case and invariant tests | 748 tests: unit tests for every module; 8 invariants over 5,000 seeded bonds; 10,000-bond batch/scalar parity; adversarial inputs; spreadsheet cross-check | [tests/](tests/), [test_invariants.py](tests/test_invariants.py), [test_adversarial.py](tests/test_adversarial.py), [test_external_reference.py](tests/test_external_reference.py) |
 | No hardcoded outputs | Sample data is generated from a seed. Expected test values come from closed forms, an independent reference engine, identities, or an external spreadsheet. The program stores no answers. | [sampledata.py](src/bondpricer/sampledata.py) |
 | Deterministic, bit-identical | Fixed summation order (`math.fsum`; numpy row sums whose order depends only on the bond); no threads or BLAS; seeded randomness; `repr` floats and `\n` line endings. The tests rerun everything and compare bytes. | [batch.py](src/bondpricer/batch.py) docstring; determinism tests in `test_batch`, `test_engine`, `test_cli` and `test_invariants` |
 
 ## Testing
 
-`make test` runs the full suite: 721 tests, about 50 s; 51 external-reference checks are skipped until spreadsheet values are pasted. `make smoke` runs 666 of them in under 10 s; `make run` uses the smoke subset.
+`make test` runs the full suite: 748 tests, about 50 s; 51 external-reference checks are skipped until spreadsheet values are pasted. `make smoke` runs 693 of them in under 10 s; `make run` uses the smoke subset.
 
 | Area | Examples |
 |---|---|
@@ -346,6 +366,6 @@ src/bondpricer/
   pricing, solver, risk                                  scalar reference engine
   curve, marketdata, curve_pricing                       snapshot -> zero curve -> curve price, Z-spread
   batch_pack, batch, batch_spread                        vectorised engine
-  csvio, engine, report, sampledata, bench, cli          I/O, pipeline, CLI
+  csvio, engine, report, sampledata, bench, cli, web     I/O, pipeline, CLI, web UI
 tests/                                                   one test module per source module, plus invariants/adversarial
 ```

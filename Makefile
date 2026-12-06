@@ -13,7 +13,7 @@ export PYTHONHASHSEED := 0
 export PYTEST_DISABLE_PLUGIN_AUTOLOAD := 1
 PYTEST := $(PYTHON) -m pytest -p no:cacheprovider
 
-.PHONY: run data smoke test price bench docker-build docker-run docker-bench clean
+.PHONY: run data smoke test price bench serve docker-build docker-run docker-bench docker-serve clean
 
 ## run: seeded sample data -> smoke tests (< 10 s) -> price the sample book -> summary table
 run: data smoke price
@@ -39,6 +39,11 @@ price:
 bench:
 	$(PYTHON) -m bondpricer bench --sizes $(SIZES) --out out/benchmarks.json
 
+## serve: local web UI on http://127.0.0.1:$(PORT)/ (upload CSVs or load the sample, price, download)
+PORT ?= 8000
+serve:
+	$(PYTHON) -m bondpricer serve --port $(PORT)
+
 docker-build:
 	docker build -t bondpricer .
 
@@ -47,6 +52,9 @@ docker-run: docker-build
 
 docker-bench: docker-build
 	docker run --rm -v "$(CURDIR)/out:/app/out" bondpricer make bench
+
+docker-serve: docker-build
+	docker run --rm -p $(PORT):8000 bondpricer python -m bondpricer serve --host 0.0.0.0
 
 clean:
 	rm -rf out data/*.csv .pytest_cache
