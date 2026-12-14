@@ -1,12 +1,12 @@
 # Submission Header: Problem 1 – High-Precision Bond Pricing Engine
 
-**Candidate Name:** <NAME>
+**Candidate Name:** Achintya Mendiratta 
 
-**Institution & Roll Identifier:** <COLLEGE> | <ROLL>
+**Institution & Roll Identifier:** VIT Vellore - 23BCE2054
 
 **GitHub Repository Link:** https://github.com/ACHINTYA0410/yubi
 
-**Target Commit Hash:** <SHA — I will fill this in last>
+**Target Commit Hash:** 933a42dbc987e03f8822ddc20ad5dd19916c0cb2
 
 ## 1. Problem Definition
 
